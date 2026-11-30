@@ -458,6 +458,19 @@ The same folder, manifest, review and approval apply to:
   folder imports only the standard library and `typhon_plugin_api`. A
   plugin from someone else may import numpy and its SDK directly (section
   12).
+  The built-in Buffer and pick (`typhon_plugins/buffer_pick/`, guide
+  `docs/typhon_buffer_pick.md`) shows how a built-in feature sees EVERY
+  frame of a triggered run without touching Typhon's core. Triggering
+  (`typhon.trigger`) lets another built-in plugin wrap a run's record gate
+  (`typhon_plugins/trigger/gate_wraps.py`: `register(owner, wrap)`). The
+  wrapper's `tag(frame)` is called on the grab thread for every frame. It
+  must return whatever the books' own `tag` returns and pass every other
+  call on to the books, so the run saves exactly what it would have. A
+  wrapper that raises is skipped for that run, and the books are the gate.
+  This is for built-in plugins only, like `record_gate` itself. Buffer and
+  pick also shows numpy arrays used with no `import numpy` (their own
+  methods: `astype`, `copy`, `max`, `tobytes`, comparisons and `+=`), and
+  PNG and TIFF written with `zlib` and `struct`.
 
 The full API reference is `typhon_plugin_api/__init__.py`, and its working
 notes are `docs/typhon_plugin_api_notes.md`.

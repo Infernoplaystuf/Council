@@ -269,6 +269,7 @@ def test_finding_plugins_imports_none_of_them_and_loading_is_lazy():
     assert said["states"] == len(ph.BUILTIN_PLUGINS)
     assert said["before"] == []
     assert said["after"] == ["typhon_plugins", "typhon_plugins.trigger",
+                             "typhon_plugins.trigger.gate_wraps",
                              "typhon_plugins.trigger.plugin"]
     assert said["made"] == "TriggerPlugin" and said["state"] == ph.ACTIVE
     assert said["cameras"] is False, "the host loads no camera code"

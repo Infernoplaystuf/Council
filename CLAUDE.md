@@ -270,6 +270,12 @@ same list.
   melt-pool paths, raindrops, smoke plumes and the laser proxy; its analyses
   are in `council_core/event_analysis.py`; it reads .raw with the HAL alone,
   and .npz events with no SDK): `docs/typhon_event_analysis.md`.
+- The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
+  of a triggered run kept in memory, and the ones around each serial
+  message saved, with a max frame and a 32-bit sum frame; the serial port
+  set per machine, the baud rate an editable drop-down; Triggering's gate
+  wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
+  every frame): `docs/typhon_buffer_pick.md`.
 - The Council rebuilding Typhon (layout, wiring and the hand-built widgets,
   each graded apart; `run_typhon_recreate.py`, the oracle stub, the report):
   `docs/handoff/typhon_recreate_2026-10-22.md`.

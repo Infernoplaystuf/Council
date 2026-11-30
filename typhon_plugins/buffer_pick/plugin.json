@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "typhon.buffer_pick",
+  "short": "bufferpick",
+  "name": "Buffer and pick (serial)",
+  "version": "0.1.0",
+  "api": "1.0",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:BufferPickPlugin",
+  "needs": [],
+  "python": [],
+  "contributes": [
+    "panel",
+    "run_hooks"
+  ],
+  "files": [],
+  "network": "none"
+}

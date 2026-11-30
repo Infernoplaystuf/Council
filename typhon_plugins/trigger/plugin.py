@@ -57,6 +57,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
 
+from . import gate_wraps
+
 #: Typhon's own sources, and which capability an exact run of each needs.
 SOFTWARE_TRIGGER = "software_trigger"
 HARDWARE_TRIGGER = "hardware_trigger"
@@ -298,7 +300,13 @@ class RunTriggers:
         self.books = books
         self.sources = [TyphonSource(api.SOFTWARE, books),
                         TyphonSource(api.TIMER, books)]
-        return books
+        # Another built-in plugin may see every frame through the gate
+        # (gate_wraps: Buffer and pick); the books stay this run's books.
+        gate, problem = gate_wraps.wrap(self.camera, books, run, folder,
+                                        rate)
+        if problem and self.plugin.ctx is not None:
+            self.plugin.ctx.say(f"Triggering: {problem}")
+        return gate
 
     def words(self, setup: Any, armed: Any) -> str:
         """What Start says of the trigger set-up (frame_camera's words)."""
