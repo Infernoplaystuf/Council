@@ -471,6 +471,19 @@ The same folder, manifest, review and approval apply to:
   pick also shows numpy arrays used with no `import numpy` (their own
   methods: `astype`, `copy`, `max`, `tobytes`, comparisons and `+=`), and
   PNG and TIFF written with `zlib` and `struct`.
+  The PLC trigger is a second wrapper (section 10 of its guide: exposure
+  from the PLC, per camera). Wrappers chain in their owners' order, so
+  Buffer and pick and the PLC can both watch the same run. Its "start /
+  stop" mode keeps a frame for a moment (`exposure.HOLD_S`) before adding
+  it up, because the PLC's start and stop are seen only at the next poll.
+  The adding up runs on a worker thread of its own, never the grab thread,
+  and the worker and saver threads are not daemons, so closing Typhon waits
+  for a half-written sum. A run hook has 2 s (`RUN_HOOK_SECONDS`):
+  `on_run_finished` waits up to 1 s and leaves the rest of the saving to
+  those threads. A plugin cannot read or set a camera setting that
+  Typhon's settings list does not describe (ExposureMode, for one). That
+  is why the PLC's "expose while on" mode asks for it to be set in the
+  pylon Viewer.
 
 The full API reference is `typhon_plugin_api/__init__.py`, and its working
 notes are `docs/typhon_plugin_api_notes.md`.
