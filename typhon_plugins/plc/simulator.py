@@ -58,6 +58,12 @@ class SimulatedPlc:
         self.timer_offset = 4
         self.timer_s = 1.0
         self.timer_pulses: List[float] = []
+        #: the exposure counts (docs 10): the ladder adds 1 to MHR6 when an
+        #: exposure starts and 1 to MHR7 when it stops
+        self.start_offset = 5
+        self.stop_offset = 6
+        self.exposure_starts: List[float] = []
+        self.exposure_stops: List[float] = []
 
     # -- life -------------------------------------------------------------
     def start(self) -> "SimulatedPlc":
@@ -117,6 +123,24 @@ class SimulatedPlc:
         with self._lock:
             off = self.count_offset
             self.holding[off] = (self.holding[off] + 1) & 0xFFFF
+
+    def exposure_start(self) -> float:
+        """An exposure starts now (the start count goes up)."""
+        with self._lock:
+            now = time.perf_counter()
+            at = self.start_offset
+            self.holding[at] = (self.holding[at] + 1) & 0xFFFF
+            self.exposure_starts.append(now)
+            return now
+
+    def exposure_stop(self) -> float:
+        """The exposure stops now (the stop count goes up)."""
+        with self._lock:
+            now = time.perf_counter()
+            at = self.stop_offset
+            self.holding[at] = (self.holding[at] + 1) & 0xFFFF
+            self.exposure_stops.append(now)
+            return now
 
     def _scan(self) -> None:
         """The ladder's fire rung, once a scan: a request in the fire

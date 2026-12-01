@@ -15,6 +15,10 @@ For a **fan** with no sensor, where you want one blade in the same spot in
 every picture, see section 9 (the strobe lock). The PLC's timer stays as
 the backup, switched by hand.
 
+To give each camera's PLC signal its own meaning (for example one camera
+takes a picture per pulse while another exposes from a start signal to a
+stop signal), see section 10 (exposure from the PLC).
+
 ---
 
 ## 1. Pick a mode
@@ -444,4 +448,126 @@ charge, so the two never mix in a triggered run.
   measured in an earlier run.
 - The lock acts a few pictures late, because pictures are read from the
   disk after they are saved. Typhon does not hand plugins live frames yet.
+
+---
+
+## 10. Exposure from the PLC, per camera
+
+Each frame camera can treat its PLC signal in one of three ways. Choose them
+in the window's **Exposure from the PLC, per camera** section. Press
+**Cameras now** after connecting a camera so that it is listed.
+
+| Mode | The PLC sends | The camera does | Exposure length |
+|---|---|---|---|
+| One picture per pulse | a pulse on the wire | one picture per pulse | Typhon's Exposure box |
+| Expose while the signal is on (A) | one output, held on | exposes while the output is on | exact, any length |
+| Start / stop: add up the frames (B) | a start count and a stop count over the network | keeps taking short frames; the ones between are added up | any length, to about a frame |
+
+**One picture per pulse** is Typhon as it was. Use it for a CXP camera on
+`CxpTrigger0` or a camera on `Line1` with *Triggered: exact*. Nothing is
+changed.
+
+### 10.1 Expose while the signal is on (A)
+
+The PLC's output is wired to the camera's trigger input. The PLC turns it
+**on** to start the exposure and **off** to stop it. The camera's own
+**Trigger Width** exposure mode does the timing, so the length is exact
+and can change from shot to shot.
+
+Set the camera once in the **pylon Viewer**:
+
+1. `TriggerSelector` = `FrameStart`, `TriggerMode` = `On`,
+   `TriggerSource` = the input the PLC is wired to (`Line1`, ...).
+2. `ExposureMode` = `TriggerWidth`. If the camera does not list it, the
+   camera cannot do mode A. Use mode B instead.
+3. Save it as the camera's startup set: `UserSetSelector` = `UserSet1`,
+   **Save**, then `UserSetDefault` = `UserSet1`.
+
+In Typhon, set the camera's Capture to *Triggered: exact* from that input.
+Start refuses the run otherwise, and says why.
+
+What Typhon cannot do here, plainly:
+
+- Typhon's camera settings do not list `ExposureMode`, so the plugin can
+  neither set nor read it. Start reminds you of this.
+- Editing the **Exposure** box beside Start sets the camera back to
+  `Timed`. Leave the box alone, or set Trigger Width again in the pylon
+  Viewer.
+- Typhon cannot end the camera's exposure. Put the time limit in the
+  ladder (10.3).
+
+With the start and stop registers in the ladder (10.3), the run's end
+record compares the exposures the PLC counted with the pictures the camera
+saved, and says when a picture is missing.
+
+### 10.2 Start / stop: add up the frames (B)
+
+Use this when the start and the stop are two separate signals, or the
+camera has no Trigger Width.
+
+- The camera keeps taking short frames. Set its Capture to *Triggered:
+  snapshot* from **Software**. Nothing else is saved unless you press
+  Capture now. Start refuses a Continuous capture.
+- The plugin reads the PLC's **start count** (`MHR6`) and **stop count**
+  (`MHR7`) every poll (Poll ms in the window).
+- The frames between a start and its stop are added up into one picture.
+
+What a start / stop exposure saves, in `<camera folder>/<run>_exposures/`:
+
+| File | What it is |
+|---|---|
+| `exposure_0001/sum.tif` | every frame added up, as 32-bit whole numbers (64-bit float if a sum ever passes 32 bits). Opens in ImageJ / Fiji and Python's tifffile. |
+| `exposure_0001/sum_preview.png` | the sum stretched to 16 bits, only to look at |
+| `exposure_0001/max.png` | each pixel's brightest value |
+| `exposure_0001/frame_<n>.png` | each frame, when "every frame" is ticked |
+| `exposures.csv` | one row per exposure and camera: start, stop, seconds, frames, frames left out, files, status |
+
+Limits, plainly:
+
+- **Timing:** a start (or stop) is seen at the next poll. It is taken as
+  the middle of the two polls, less half the round trip, so it is exact to
+  about a poll plus a frame (a few ms plus one frame). A whole exposure
+  shorter than a poll is taken as the whole poll.
+- **Noise:** a sum of short frames has a little more noise than one long
+  exposure, because each frame adds its own read noise.
+- **Gaps:** the camera does not collect light between frames. Set the
+  exposure close to the frame time to keep the gaps small.
+- **Memory:** frames wait about 0.3 s (`HOLD_S`) before they are added, in
+  case a start or stop is seen late. If the adding falls behind (a very
+  large sensor at full rate), frames past the **Memory limit** are left out
+  and counted in `left_out`.
+- A run that ends during an exposure saves what it has, with the status
+  "the run ended before the stop".
+
+### 10.3 The ladder
+
+The plugin reads two holding registers and never writes them. The ladder
+adds 1 to each:
+
+| Register | Ladder |
+|---|---|
+| `MHR6` (start count) | `INC MHR6` on the rising edge of the start condition |
+| `MHR7` (stop count) | `INC MHR7` on the rising edge of the stop condition |
+
+Counts are used rather than on/off bits so that a short pulse between two
+polls is never missed, and they also work over the serial link. They wrap
+at 65535, as the bottle count does.
+
+For **mode A**, add the counts on the camera output itself: `INC MHR6` on
+its rising edge and `INC MHR7` on its falling edge. Turn the output on with
+`SET` on the start condition and off with `RST` on the stop condition.
+Then add the **time limit**: a `TMR` that runs while the output is on and
+`RST`s the output when it is done, so a missed stop never leaves the camera
+exposing.
+
+For **mode B**, the plugin ends an exposure with no stop after **Max time**
+(60 s by default), saves it, and says "no stop within max time".
+
+### 10.4 Several cameras
+
+Each camera has its own mode. For example, `cam1` (the CXP camera) can
+stay on one picture per pulse while `cam2` (the Ace) uses mode A or B. Every
+camera in mode B sees the same starts and stops. Buffer and pick can watch
+the same run: both plugins wrap the run's frames, and neither changes what
+the run itself saves.
 

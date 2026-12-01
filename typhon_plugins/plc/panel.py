@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox,
                                QVBoxLayout, QWidget)
 
 from . import timing
+from .exposure_panel import ExposurePanel
 from .fan_panel import FanPanel
 
 REFRESH_MS = 500
@@ -253,6 +254,8 @@ class PlcPanel(QWidget):
                                     "triggered from the PLC's wire.")
         self.fire_button.clicked.connect(self.fire)
         layout.addWidget(self.fire_button)
+        self.exposure_panel = ExposurePanel(plugin, inner)
+        layout.addWidget(self.exposure_panel)
         self.fan_panel = FanPanel(plugin, inner)
         layout.addWidget(self.fan_panel)
         self.said = QLabel("", self)
@@ -352,6 +355,7 @@ class PlcPanel(QWidget):
 
     # -- the readout --------------------------------------------------------
     def refresh(self) -> None:
+        self.exposure_panel.refresh()
         self.fan_panel.refresh()
         r = self.plugin.reading
         if not self.plugin._set_up():

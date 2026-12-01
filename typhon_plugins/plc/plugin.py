@@ -48,6 +48,11 @@ ALSO
   * Missed-bottle check (run hooks): the PLC's count at Start and at the
     end of the run against the frames each camera saved, written into the
     run's end record ("plugins" → "typhon.plc") and said when short.
+  * Exposure from the PLC, per camera (Andy, 1 December 2026; exposure.py):
+    one picture per pulse (as before), expose while the PLC's output is on
+    (the camera's TriggerWidth, mode A), or start / stop counts in two
+    registers with the frames between added up (mode B, through
+    Triggering's gate wrappers, typhon_plugins/trigger/gate_wraps.py).
 """
 from __future__ import annotations
 
@@ -60,7 +65,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
 
+from . import exposure as ex
 from . import timing
+from ..trigger import gate_wraps
 from .fan import FanRun, FanSettings, LOG_SUFFIX, wait_in_ui
 from .modbus import ModbusClient, ModbusError, ModbusRtuClient, parse_address
 
@@ -262,6 +269,10 @@ class PlcPlugin:
         self.fan_run: Optional[FanRun] = None
         self._fan_handle: Any = None
         self._fan_folder: Any = None
+        #: exposure from the PLC, per camera (exposure.py)
+        self.exposure = ex.ExposureSettings()
+        self.exp_run: Optional[ex.ExposureRun] = None
+        self.exp_last: Dict[str, Any] = {}
 
     # -- life ---------------------------------------------------------------
     def activate(self, ctx: api.PluginContext) -> None:
@@ -275,10 +286,17 @@ class PlcPlugin:
             self.fan.reference = self._load_reference(self.fan.reference_file)
         except Exception:                                 # noqa: BLE001
             self.fan = FanSettings()
+        try:
+            self.exposure = ex.ExposureSettings.from_flat(ctx.settings())
+        except Exception:                                 # noqa: BLE001
+            self.exposure = ex.ExposureSettings()
+        gate_wraps.register(PLUGIN_ID, self.wrap)
         if self._set_up():
             self.start_monitor()
 
     def deactivate(self) -> None:
+        gate_wraps.unregister(PLUGIN_ID)
+        self._finish_exposures()
         self._stop_fan()
         self.stop_monitor()
         self._stop_sim()
@@ -316,7 +334,8 @@ class PlcPlugin:
             return ""
         try:
             self.ctx.save_settings({**self.settings.values(),
-                                    **self.fan.flat()})
+                                    **self.fan.flat(),
+                                    **self.exposure.flat()})
         except Exception as exc:                          # noqa: BLE001
             return str(exc)
         return ""
@@ -327,6 +346,30 @@ class PlcPlugin:
         merged.update(values)
         self.fan = FanSettings.from_values(merged)
         return self._save()
+
+    def update_exposure(self, values: Dict[str, Any]) -> str:
+        """New "Exposure from the PLC" settings (kept in the project; a run
+        in progress keeps the ones it started with)."""
+        merged = self.exposure.values()
+        merged.update(values)
+        self.exposure = ex.ExposureSettings.from_values(merged)
+        return self._save()
+
+    def set_exposure_mode(self, camera: str, code: str) -> str:
+        """One camera's mode (exposure.CODES)."""
+        self.exposure = self.exposure.with_mode(camera, code)
+        return self._save()
+
+    def frame_cameras(self) -> List[str]:
+        """The rig's frame camera slots now (cam1, cam2 ...)."""
+        if self.ctx is None:
+            return []
+        try:
+            handles = dict(self.ctx.cameras())
+        except Exception:                                 # noqa: BLE001
+            return []
+        return [name for name, h in handles.items()
+                if getattr(h, "kind", "frame") != "event"]
 
     def _set_up(self) -> bool:
         s = self.settings
@@ -791,7 +834,149 @@ class PlcPlugin:
         except (ModbusError, ValueError, OSError):
             return None
 
+    # -- exposure from the PLC (exposure.py) ----------------------------------
+    def wrap(self, camera: str, books: Any, run: str, folder: Any,
+             rate: float) -> Any:
+        """Triggering's gate wrapper: a camera in mode B gets an
+        ExposureGate around its books; every other camera its books."""
+        if self.exposure.mode_of(camera) != ex.CODE_WINDOW:
+            return books
+        settings = ex.ExposureSettings.from_values(self.exposure.values())
+        gate = ex.ExposureGate(camera, books, run, folder, settings)
+        exp = self.exp_run
+        if exp is None or exp.run != str(run):
+            self._finish_exposures()
+            exp = ex.ExposureRun(str(run), settings)
+            self.exp_run = exp
+        exp.add_gate(gate)
+        return gate
+
+    def check_start(self, plan: Any) -> str:
+        """Refuse a Start that a camera's exposure mode cannot serve, in
+        words: mode A needs Triggered: exact from one of the camera's
+        inputs; mode B a triggered capture (Triggering's gate sees its
+        frames), the PLC and the two registers."""
+        cameras = dict(getattr(plan, "cameras", {}) or {})
+        problems = []
+        need_plc = False
+        for name, cam in cameras.items():
+            code = self.exposure.mode_of(name)
+            if code == ex.CODE_PULSE:
+                continue
+            capture = dict(getattr(cam, "capture", {}) or {})
+            mode = str(capture.get("mode", api.MODE_CONTINUOUS))
+            label = ex.LABELS[code]
+            if code == ex.CODE_WIDTH:
+                if mode != api.MODE_EXACT or not ex.is_hardware(
+                        capture.get("source")):
+                    problems.append(
+                        f"{name} is set to \"{label}\": in Triggering set "
+                        f"Capture to \"Triggered: exact\" from the input "
+                        f"the PLC's output is wired to (Line1, "
+                        f"CxpTrigger0 ...)")
+            else:
+                need_plc = True
+                if mode == api.MODE_CONTINUOUS:
+                    problems.append(
+                        f"{name} is set to \"{label}\": in Triggering set "
+                        f"Capture to \"Triggered: snapshot\" from Software "
+                        f"(the frames between a start and a stop are added "
+                        f"up; nothing else is saved unless you press "
+                        f"Capture now)")
+        if need_plc:
+            if not self._set_up():
+                problems.append("set the PLC's address or serial port "
+                                "(Start / stop reads its registers)")
+            why = self.exposure.problem(self.settings, True)
+            if why:
+                problems.append(why)
+        return "; ".join(problems)
+
+    def _start_exposures(self, run: api.RunInfo) -> None:
+        cams = [c for c in run.cameras
+                if self.exposure.mode_of(c) != ex.CODE_PULSE]
+        self.exp_last = {}
+        if not cams or self.ctx is None:
+            return
+        width = [c for c in cams
+                 if self.exposure.mode_of(c) == ex.CODE_WIDTH]
+        window = [c for c in cams
+                  if self.exposure.mode_of(c) == ex.CODE_WINDOW]
+        if width:
+            self.ctx.say(
+                f"{', '.join(width)}: exposes while the PLC's output is on. "
+                f"The camera's ExposureMode must be TriggerWidth (pylon "
+                f"Viewer, saved as its startup set): Typhon cannot read it, "
+                f"and editing the Exposure box sets it back to Timed.")
+        exp = self.exp_run
+        if exp is None or exp.run != run.run:
+            self._finish_exposures()
+            exp = ex.ExposureRun(run.run, ex.ExposureSettings.from_values(
+                self.exposure.values()))
+            self.exp_run = exp
+        missing = [c for c in window if c not in exp.gates]
+        if missing:
+            self.ctx.say(f"{', '.join(missing)}: Start / stop needs a "
+                         f"triggered capture to see the frames: nothing "
+                         f"is added up on it this run.")
+        if not self._set_up() or self.exposure.problem(self.settings,
+                                                       bool(window)):
+            return
+        if not self.exposure.counts_registers():
+            return
+        try:
+            watcher = ex.CountWatcher(self.make_link, self.settings,
+                                      exp.settings, exp.started, exp.stopped,
+                                      exp.is_open)
+            exp.watcher = watcher.start()
+        except Exception as exc:                          # noqa: BLE001
+            self.ctx.say(f"PLC exposure: the PLC could not be read: {exc}")
+            return
+        exp.start_threads()
+
+    def _finish_exposures(self) -> Optional[Dict[str, Any]]:
+        exp, self.exp_run = self.exp_run, None
+        if exp is None:
+            return None
+        exp.finish()
+        return exp.summary()
+
+    def _exposure_block(self, run: api.RunInfo) -> Optional[Dict[str, Any]]:
+        exp = self.exp_run
+        if exp is None or exp.run != run.run:
+            return None
+        out = self._finish_exposures() or {}
+        plc = out.get("plc") or {}
+        words = []
+        if out.get("exposures"):
+            words.append(f"{out['exposures']} exposure(s) from the PLC")
+        if out.get("no_stop"):
+            words.append(f"{out['no_stop']} had no stop within "
+                         f"{exp.settings.max_s:g} s")
+        frames: Dict[str, Any] = {}
+        for cam in run.cameras:
+            if self.exposure.mode_of(cam) != ex.CODE_WIDTH:
+                continue
+            saved = (run.counts.get(cam) or {}).get("frames_saved")
+            frames[cam] = saved
+            if plc and saved is not None and int(saved) < plc.get("starts",
+                                                                 0):
+                words.append(f"{cam} saved {saved} picture(s) for "
+                             f"{plc['starts']} exposure(s)")
+        if frames:
+            out["width_frames"] = frames
+        if plc.get("error"):
+            words.append(f"the PLC: {plc['error']}")
+        if out.get("still_saving"):
+            words.append("the last exposure is still being saved")
+        out["words"] = "; ".join(words)
+        self.exp_last = out
+        if out["words"] and self.ctx is not None:
+            self.ctx.say(f"PLC exposure: {out['words']}")
+        return out
+
     def on_run_started(self, run: api.RunInfo) -> None:
+        self._start_exposures(run)
         self._start_fan(run)
         if not self._set_up():
             self._run_start = {}
@@ -803,7 +988,11 @@ class PlcPlugin:
 
     def on_run_finished(self, run: api.RunInfo) -> Optional[Dict[str, Any]]:
         fan = self._stop_fan()
+        exposure = self._exposure_block(run)
         out = self._bottle_block(run)
+        if exposure is not None:
+            out = dict(out or {})
+            out["exposure"] = exposure
         if fan is not None:
             if fan.get("words") and self.ctx is not None:
                 self.ctx.say(f"Fan lock: {fan['words']}")

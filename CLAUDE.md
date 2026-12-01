@@ -264,7 +264,10 @@ same list.
   network mode firing from the PLC's bottle count, auto-calibration, the
   missed-bottle check, the simulated PLC; the Do-More Designer set-up;
   the fan-blade strobe lock with no sensor, `council_core/blade_phase.py`,
-  and the PLC timer switch MHR5): `docs/typhon_plc_trigger.md`.
+  the PLC timer switch MHR5, and exposure from the PLC per camera: one
+  picture per pulse, TriggerWidth (A) or start / stop counts MHR6 / MHR7
+  with the frames added up (B), `typhon_plugins/plc/exposure.py`):
+  `docs/typhon_plc_trigger.md`.
 - The Event analysis plugin (`typhon_plugins/event_analysis/`: Andy's
   Prophesee six-tab script, covering homography, rectify, velocity arrows,
   melt-pool paths, raindrops, smoke plumes and the laser proxy; its analyses
