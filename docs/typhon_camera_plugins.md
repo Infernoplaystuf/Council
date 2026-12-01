@@ -286,6 +286,19 @@ closes it after they stop. Nothing new is needed in the plugin API (still
 1.0). A camera that can only be opened once per PC should raise from its
 second open, with a reason; Typhon shows that reason.
 
+**An event camera's .raw alone (17 November 2026).** A device with
+`records_raw` may also set `save_pictures`. When it is False, a run
+records the raw file only: Typhon draws and saves no picture while it
+records, and the run's frames CSV still gets one row per picture window
+(its camera time, `raw_t_us`, its events) with an empty `file` column. The
+slider opens such a run in its raw view, and right-clicking the picture
+offers "Make pictures from .raw…" (`council_core/raw_pictures.py`), which
+writes the PNGs afterwards and fills in the CSV. `api.Device.save_pictures`
+is True. The built-in EVK4 sets it False, and its settings window has a
+"Save pictures while recording" box (`record.pictures`) to turn the PNGs
+back on. A frame camera, such as the webcam example, leaves it True: its
+pictures are its data. Nothing new is needed in the plugin API (still 1.0).
+
 ---
 
 ## 8. The set-up wizard (optional)
@@ -365,6 +378,19 @@ Typhon through `run-typhon-plugins.bat`, it's
 `~\Typhon-plugins-app\typhon\plugins\`. Each plugin is its own folder, and
 the folder can have any name.
 
+**Typhon (plugins) in the Council's own Designer (24 November 2026).** The
+second Council of `run-typhon-plugins.bat` is no longer needed. The Council's
+Designer makes the project `typhon_plugins` by itself the first time it opens
+on a vault (once: delete it and it stays deleted), and New from example
+builds more. Its classifiers live in `<vault>/classifiers_typhon_plugins`,
+never in `<vault>/classifiers`, the library the other apps share.
+
+**On and off.** **Plugins…** lists every plugin, built in or from someone
+else, of every kind (feature, trigger source, camera), each with a tick box.
+The Designer's **Export app…** asks the same: a tick box per plugin, written
+into the exported copy's plugin list. Every plugin's code goes with the
+export either way, so one left off can be ticked later.
+
 **What Typhon reads, and when.** When Typhon starts (or opens a project, or
 you press **Rescan**), it reads every file of every plugin folder and
 records each file's sha256. **Those exact bytes are what run.** Editing a
@@ -411,6 +437,27 @@ The same folder, manifest, review and approval apply to:
   (`typhon_plugins/classify/`) and Send trigger (`typhon_plugins/send_trigger/`).
 - **source** plugins: a trigger box that says "capture now" (`sources()`,
   `make_source(name)`). See `docs/handoff/typhon_triggering_2026-11-02.md`.
+  The built-in PLC trigger (`typhon_plugins/plc/`, guide
+  `docs/typhon_plc_trigger.md`) is a full example: a source that reads a
+  PLC over Modbus TCP (`"network": "camera-link"`, which allows addresses
+  on the local network only) or Modbus RTU on a serial port (pyserial,
+  optional), plus a panel and run hooks. A source plugin
+  may offer no source at times: it offers its source only in network mode.
+  Its fan-blade strobe lock (section 9 of that guide) shows a run hook that
+  follows the run's frames CSV as pictures are saved, streams a run file
+  of its own (`create_file`, `"files": ["_blade_phase.csv"]`), keeps a
+  file in its data folder (`write_new(data_dir(), ...)`: a project's
+  settings hold plain values only, so a long list goes in a file), and
+  changes a camera setting mid-run from its thread (through `call_in_ui`).
+  The built-in Event analysis (`typhon_plugins/event_analysis/`, guide
+  `docs/typhon_event_analysis.md`) is a panel-only feature that works on
+  recordings already on disk. It runs long work on its own thread, and its
+  window polls that thread on a timer. Its numpy and OpenCV code is in
+  `council_core/event_analysis.py`, reached through
+  `typhon_plugin_api.builtin.event_analysis()`, because a built-in plugin's
+  folder imports only the standard library and `typhon_plugin_api`. A
+  plugin from someone else may import numpy and its SDK directly (section
+  12).
 
 The full API reference is `typhon_plugin_api/__init__.py`, and its working
 notes are `docs/typhon_plugin_api_notes.md`.

@@ -133,6 +133,10 @@ same list.
   progress; it was written for the desktop's `knowledge-graph` branch).
 - The graph's Excel / Ledger sources, inspector initials and outside folders:
   `docs/handoff/kg_excel_2026-10-16.md`.
+- Typhon (plugins) in the Council's own Designer since 2026-11-24 (made by itself
+  once per vault, `designer_examples.ensure_auto_project`; classifiers in
+  `<vault>/classifiers_typhon_plugins`; every plugin a tick box in Plugins… and in
+  Export app…): `docs/typhon_camera_plugins.md` section 10.
 - The plugin Typhon on branch `typhon-plugins` (design: `docs/typhon_plugins_design.md`):
   `docs/typhon_plugins_branch.md` says how "Typhon (plugins)" runs beside today's Typhon
   (`run-typhon-plugins.bat`, its side vault), its traps, and the branch gate every commit
@@ -250,6 +254,22 @@ same list.
   setup, and the EVK4's OpenEB installer (`install_openeb.bat`,
   `council_core/openeb_install.py`, `openeb_env.py` finding the build):
   `docs/handoff/typhon_camera_kinds_openeb_2026-11-16.md`.
+- The EVK4 recording its .raw alone (no PNGs while recording, "Save
+  pictures while recording", the slider's raw view, "Make pictures from
+  .raw…" by right-click, `council_core/raw_pictures.py`):
+  `docs/handoff/typhon_evk_raw_only_2026-11-17.md`.
+- The PLC trigger plugin (`typhon_plugins/plc/`: a Do-More PLC over Modbus
+  TCP or Modbus RTU on a serial port (`council_core/serial_port.py`,
+  pyserial optional), wire mode setting the camera's TriggerDelay from the belt speed,
+  network mode firing from the PLC's bottle count, auto-calibration, the
+  missed-bottle check, the simulated PLC; the Do-More Designer set-up;
+  the fan-blade strobe lock with no sensor, `council_core/blade_phase.py`,
+  and the PLC timer switch MHR5): `docs/typhon_plc_trigger.md`.
+- The Event analysis plugin (`typhon_plugins/event_analysis/`: Andy's
+  Prophesee six-tab script, covering homography, rectify, velocity arrows,
+  melt-pool paths, raindrops, smoke plumes and the laser proxy; its analyses
+  are in `council_core/event_analysis.py`; it reads .raw with the HAL alone,
+  and .npz events with no SDK): `docs/typhon_event_analysis.md`.
 - The Speech tab transcribing a video or audio file to Markdown or text
   (faster-whisper in a child process, GPU then CPU, saved beside the file,
   Download model on press): `docs/handoff/speech_transcribe_files_2026-11-20.md`.

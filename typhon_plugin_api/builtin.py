@@ -82,9 +82,28 @@ _REEXPORTS: Dict[str, Tuple[str, str]] = {
     # 2026): "Find my trigger line" and its words
     "FIND_LINE_SECONDS": ("council_core.basler_lines", "FIND_S"),
     "find_line_words": ("council_core.basler_lines", "find_words"),
+    # the PLC trigger's auto-calibration (council_core/bottle_position.py,
+    # 24 November 2026): numpy and Pillow, which a plugin's folder may not
+    # import
+    "bottle_calibrate": ("council_core.bottle_position", "calibrate"),
+    "latest_pictures": ("council_core.bottle_position", "latest_pictures"),
+    # its serial link (council_core/serial_port.py: pyserial, optional)
+    "open_serial_port": ("council_core.serial_port", "open_port"),
+    "serial_ports": ("council_core.serial_port", "list_ports"),
+    # its fan-blade strobe lock (council_core/blade_phase.py, 24 November
+    # 2026): the blade's angle in a picture, the hub found, the reference
+    "FanView": ("council_core.blade_phase", "FanView"),
+    "blade_measure": ("council_core.blade_phase", "measure"),
+    "blade_reference": ("council_core.blade_phase", "reference"),
+    "find_hub": ("council_core.blade_phase", "find_hub"),
+    # the event analysis plugin (council_core/event_analysis.py, 25
+    # November 2026): numpy and OpenCV, which a plugin's folder may not
+    # import; event_analysis() below hands the plugin the whole module
+    "event_analysis_missing": ("council_core.event_analysis", "missing"),
 }
 
-__all__ = sorted([*_REEXPORTS, "classifier_library", "classifier_picker"])
+__all__ = sorted([*_REEXPORTS, "classifier_library", "classifier_picker",
+                  "event_analysis"])
 
 
 def classifier_library() -> Any:
@@ -103,6 +122,15 @@ def classifier_picker() -> Any:
     import importlib
 
     return importlib.import_module("council_qt.widgets.classifier_picker")
+
+
+def event_analysis() -> Any:
+    """council_core.event_analysis: the six analyses of Andy's Prophesee
+    script (homography, rectify, velocity arrows, melt-pool paths,
+    raindrops, smoke plumes) that typhon.event_analysis runs."""
+    import importlib
+
+    return importlib.import_module("council_core.event_analysis")
 
 
 def __getattr__(name: str) -> Any:
