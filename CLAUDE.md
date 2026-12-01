@@ -276,6 +276,9 @@ same list.
   set per machine, the baud rate an editable drop-down; Triggering's gate
   wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
   every frame): `docs/typhon_buffer_pick.md`.
+- The Speech tab transcribing a video or audio file to Markdown or text
+  (faster-whisper in a child process, GPU then CPU, saved beside the file,
+  Download model on press): `docs/handoff/speech_transcribe_files_2026-11-20.md`.
 - The Council rebuilding Typhon (layout, wiring and the hand-built widgets,
   each graded apart; `run_typhon_recreate.py`, the oracle stub, the report):
   `docs/handoff/typhon_recreate_2026-10-22.md`.
