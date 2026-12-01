@@ -270,6 +270,9 @@ same list.
   melt-pool paths, raindrops, smoke plumes and the laser proxy; its analyses
   are in `council_core/event_analysis.py`; it reads .raw with the HAL alone,
   and .npz events with no SDK): `docs/typhon_event_analysis.md`.
+- The Speech tab transcribing a video or audio file to Markdown or text
+  (faster-whisper in a child process, GPU then CPU, saved beside the file,
+  Download model on press): `docs/handoff/speech_transcribe_files_2026-11-20.md`.
 - The Council rebuilding Typhon (layout, wiring and the hand-built widgets,
   each graded apart; `run_typhon_recreate.py`, the oracle stub, the report):
   `docs/handoff/typhon_recreate_2026-10-22.md`.
