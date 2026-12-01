@@ -179,6 +179,19 @@ class BufferPickPlugin:
             return str(exc)
         return ""
 
+    def frame_cameras(self) -> List[str]:
+        """The rig's frame camera slots now (cam1, cam2 ...): the ones the
+        window offers to buffer. Event cameras (an EVK4) have no gate."""
+        if self.ctx is None:
+            return []
+        try:
+            handles = dict(self.ctx.cameras())
+        except Exception:                                 # noqa: BLE001
+            return []
+        return [name for name, h in handles.items()
+                if getattr(h, "kind", "frame") != "event"
+                and getattr(h, "connected", True)]
+
     def serial_ports(self) -> List[str]:
         """This PC's serial ports now, then (simulated)."""
         try:
@@ -244,7 +257,7 @@ class BufferPickPlugin:
     def wrap(self, camera: str, books: Any, run: str, folder: Any,
              rate: float) -> Any:
         """This run's buffer on `camera`, around its books."""
-        if not self.settings.enabled:
+        if not self.settings.enabled or not self.settings.buffers(camera):
             return books
         made = core.BufferGate(camera, books, run, folder,
                                core.PickSettings.from_values(
@@ -289,16 +302,29 @@ class BufferPickPlugin:
         and kept for the run)."""
         if not self.settings.enabled:
             return ""
-        why = self.settings.problem()
-        if why:
-            return f"Buffer and pick: {why}"
         cameras = dict(getattr(plan, "cameras", {}) or {})
         frame = {n: c for n, c in cameras.items()
                  if getattr(c, "kind", "frame") != "event"}
+        chosen = self.settings.chosen()
+        if chosen:
+            # Only the ticked cameras are buffered; the others run as they
+            # would without this plugin (an EVK4, a Basler on the PLC).
+            frame = {n: c for n, c in frame.items() if n in chosen}
+            if not frame:
+                return ""       # none of the ticked cameras is in this run
+        why = self.settings.problem()
+        if why:
+            return f"Buffer and pick: {why}"
         triggered = [n for n, c in frame.items()
                      if str(dict(getattr(c, "capture", {}) or {}).get(
                          "mode", api.MODE_CONTINUOUS))
                      != api.MODE_CONTINUOUS]
+        if chosen and len(triggered) < len(frame):
+            names = ", ".join(n for n in frame if n not in triggered)
+            return (f"Buffer and pick: {names} is ticked to be buffered but "
+                    f"its capture is Continuous. In Triggering set it to "
+                    f"\"Triggered: snapshot\" from Software, or untick it "
+                    f"under \"Buffer these cameras\"")
         if frame and not triggered:
             return ("Buffer and pick works in a triggered run: in "
                     "Triggering set Capture to \"Triggered: snapshot\" from "

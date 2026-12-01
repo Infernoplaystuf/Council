@@ -633,3 +633,141 @@ def test_a_run_saves_the_picked_frames_and_nothing_else(ui, monkeypatch,
     finally:
         frame_camera.disconnect()
         strip.switch(BP, False)
+
+
+# ======================================================================
+# Buffer these cameras (Andy, 30 November 2026: one Basler picked by
+# serial while another takes the PLC's triggers and an EVK4 records)
+# ======================================================================
+def test_the_cameras_setting():
+    assert core.PickSettings().chosen() == ()
+    assert core.PickSettings().buffers("cam2"), "nothing ticked off: all"
+    s = core.PickSettings(cameras="cam1, cam3")
+    assert s.chosen() == ("cam1", "cam3")
+    assert s.buffers("cam1") and not s.buffers("cam2")
+    assert not core.PickSettings(cameras="(none)").buffers("cam1")
+    again = core.PickSettings.from_values(s.values())
+    assert again.cameras == "cam1, cam3"
+
+
+def test_an_unticked_camera_runs_as_without_the_plugin(tmp_path):
+    plugin = BufferPickPlugin()
+    ctx = SimpleNamespace(settings=lambda: {}, save_settings=lambda v: None,
+                          say=lambda t: None)
+    plugin.activate(ctx)
+    try:
+        plugin.update_settings({"enabled": True, "cameras": "cam1"})
+        books1, books2 = Books(), Books(asked={2})
+        gate1, _ = gate_wraps.wrap("cam1", books1, "run1", tmp_path, 30.0)
+        gate2, _ = gate_wraps.wrap("cam2", books2, "run1", tmp_path, 30.0)
+        assert isinstance(gate1, core.BufferGate)
+        assert gate2 is books2, "cam2 (the PLC's Basler) is not wrapped"
+        assert list(plugin.gates) == ["cam1"]
+    finally:
+        plugin.deactivate()
+
+
+def _plan(**modes):
+    return api.RunPlan(base="r", cameras={
+        name: api.RunCamera(name=name, kind=kind,
+                            capture={"mode": mode} if mode else {})
+        for name, (kind, mode) in modes.items()})
+
+
+def test_start_checks_only_the_ticked_cameras():
+    plugin = BufferPickPlugin()
+    plugin.settings = core.PickSettings(port=core.SIMULATED_PORT,
+                                        enabled=True, cameras="cam1")
+    mixed = _plan(cam1=("frame", api.MODE_SNAPSHOT),
+                  cam2=("frame", api.MODE_EXACT),
+                  cam3=("event", None))
+    try:
+        assert plugin.check_start(mixed) == ""
+        assert plugin._opened is not None, "the port opened for cam1"
+    finally:
+        plugin._close_opened()
+    # the ticked camera left on Continuous is named
+    plugin.settings = core.PickSettings(port=core.SIMULATED_PORT,
+                                        enabled=True, cameras="cam2")
+    said = plugin.check_start(_plan(cam1=("frame", api.MODE_SNAPSHOT),
+                                    cam2=("frame", api.MODE_CONTINUOUS)))
+    assert "cam2" in said and "Continuous" in said
+    # none of the ticked cameras in this run: nothing to do, no refusal
+    plugin.settings = core.PickSettings(port="", enabled=True,
+                                        cameras="cam9")
+    assert plugin.check_start(_plan(cam1=("frame",
+                                          api.MODE_CONTINUOUS))) == ""
+    assert plugin._opened is None
+
+
+def test_the_window_lists_frame_cameras_not_event_cameras():
+    plugin = BufferPickPlugin()
+    handles = {"cam1": SimpleNamespace(kind="frame", connected=True),
+               "cam2": SimpleNamespace(kind="frame", connected=True),
+               "cam3": SimpleNamespace(kind="event", connected=True),
+               "cam4": SimpleNamespace(kind="frame", connected=False)}
+    plugin.ctx = SimpleNamespace(cameras=lambda: handles,
+                                 save_settings=lambda v: None,
+                                 say=lambda t: None)
+    assert plugin.frame_cameras() == ["cam1", "cam2"]
+
+
+def test_the_tick_boxes_make_the_setting(qapp):
+    from typhon_plugins.buffer_pick.panel import BufferPickPanel
+    plugin = BufferPickPlugin()
+    handles = {"cam1": SimpleNamespace(kind="frame", connected=True),
+               "cam2": SimpleNamespace(kind="frame", connected=True),
+               "cam3": SimpleNamespace(kind="event", connected=True)}
+    saved = {}
+    plugin.ctx = SimpleNamespace(cameras=lambda: handles,
+                                 save_settings=saved.update,
+                                 say=lambda t: None)
+    panel = BufferPickPanel(plugin)
+    try:
+        assert list(panel.camera_boxes) == ["cam1", "cam2"]
+        assert all(b.isChecked() for b in panel.camera_boxes.values())
+        panel.camera_boxes["cam2"].setChecked(False)
+        assert plugin.settings.cameras == "cam1" == saved["cameras"]
+        panel.camera_boxes["cam1"].setChecked(False)
+        assert plugin.settings.cameras == "(none)"
+        panel.camera_boxes["cam1"].setChecked(True)
+        panel.camera_boxes["cam2"].setChecked(True)
+        assert plugin.settings.cameras == "", "all ticked: every camera"
+    finally:
+        panel.timer.stop()
+        panel.deleteLater()
+
+
+def test_an_unticked_camera_in_a_real_run_saves_no_picks(ui, monkeypatch,
+                                                         tmp_path):
+    import frame_camera
+    from council_core import triggered as tg
+    from tests.sim_cameras import simulated_row, without_camera_sdks
+
+    without_camera_sdks(monkeypatch)
+    monkeypatch.delenv("COUNCIL_SIM_CAMERAS", raising=False)
+    strip = ui._plugin_strip
+    strip.switch(BP, True)
+    try:
+        strip.buttons[BP].click()
+        panel = strip.windows[BP].inner
+        plugin = panel.plugin
+        rows = frame_camera.list_cameras()["rows"]
+        frame_camera.connect(simulated_row(rows, "frame"))
+        panel.refresh()
+        assert list(panel.camera_boxes), "the connected camera is listed"
+        plugin.update_settings({"port": core.SIMULATED_PORT, "enabled": True,
+                                "simulated_every_s": 3600,
+                                "cameras": "(none)"})
+        for key, value in ((tg.MODE_KEY, tg.MODE_SNAPSHOT),
+                           (tg.SOURCE_KEY, tg.SOFTWARE)):
+            assert frame_camera.set_camera_setting(key, value)["ok"]
+        folder = tmp_path / "frames"
+        frame_camera.start(str(folder))
+        pump(1.0)
+        assert plugin.gates == {}
+        frame_camera.stop()
+        assert not list(folder.rglob("*_picked"))
+    finally:
+        frame_camera.disconnect()
+        strip.switch(BP, False)

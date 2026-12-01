@@ -74,6 +74,19 @@ class BufferPickPanel(QWidget):
         self.enabled_box.setChecked(s.enabled)
         col.addWidget(self.enabled_box)
 
+        # -- which cameras ----------------------------------------------------
+        self.cameras_group = QGroupBox("Buffer these cameras", body)
+        self.cameras_group.setToolTip(
+            "Unticked cameras run as they would without this plugin (a "
+            "Basler on the PLC's trigger, for example). Event cameras such "
+            "as an EVK4 are never buffered.")
+        self.cameras_layout = QVBoxLayout(self.cameras_group)
+        self.cameras_note = QLabel("", self.cameras_group)
+        self.cameras_note.setWordWrap(True)
+        self.cameras_layout.addWidget(self.cameras_note)
+        self.camera_boxes: Dict[str, QCheckBox] = {}
+        col.addWidget(self.cameras_group)
+
         # -- the port -------------------------------------------------------
         port_group = QGroupBox("Serial port (this machine's device)", body)
         self.port_form = form = QFormLayout(port_group)
@@ -226,6 +239,42 @@ class BufferPickPanel(QWidget):
         self.port_box.setCurrentText(current)
         self._loading = was
 
+    def _fill_cameras(self) -> None:
+        """One box per connected frame camera; built again when the rig's
+        cameras change."""
+        names = self.plugin.frame_cameras()
+        if names == list(self.camera_boxes):
+            return
+        for box in self.camera_boxes.values():
+            self.cameras_layout.removeWidget(box)
+            box.deleteLater()
+        self.camera_boxes = {}
+        chosen = self.plugin.settings.chosen()
+        for name in names:
+            box = QCheckBox(name, self.cameras_group)
+            box.setChecked(not chosen or name in chosen)
+            box.toggled.connect(self._cameras_edited)
+            self.cameras_layout.addWidget(box)
+            self.camera_boxes[name] = box
+        self.cameras_note.setText(
+            "" if names else "No frame camera connected. Every triggered "
+            "frame camera is buffered until some are unticked here.")
+
+    def cameras_value(self) -> str:
+        """The "cameras" setting the boxes make: "" for all ticked (and
+        cameras connected later), the ticked names, or "(none)"."""
+        boxes = self.camera_boxes
+        ticked = [n for n, b in boxes.items() if b.isChecked()]
+        if not boxes or len(ticked) == len(boxes):
+            return ""
+        return ",".join(ticked) if ticked else "(none)"
+
+    def _cameras_edited(self, *_: Any) -> None:
+        if self._loading:
+            return
+        why = self.plugin.update_settings({"cameras": self.cameras_value()})
+        self.said_label.setText(why)
+
     def values(self) -> Dict[str, Any]:
         return {"enabled": self.enabled_box.isChecked(),
                 "port": self.port_box.currentText().strip(),
@@ -322,6 +371,7 @@ class BufferPickPanel(QWidget):
         return "; ".join(parts)
 
     def refresh(self) -> None:
+        self._fill_cameras()
         self.listen_button.setText("Stop listening" if self.plugin.listening
                                    else "Listen to the port")
         self.listen_button.setEnabled(self.plugin.listener is None)

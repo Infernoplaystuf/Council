@@ -26,6 +26,28 @@ It is a plugin only. Typhon's core is unchanged (see "How it works").
 The serial port needs `pyserial` (`pip install pyserial` in the Python that
 Typhon runs under). The "(simulated)" port does not need it.
 
+## Which cameras (several cameras in one window)
+
+**Buffer these cameras** has one tick box per connected frame camera. All
+ticked (the default) means every triggered frame camera is buffered,
+including cameras connected later. An unticked camera runs exactly as it
+would without the plugin. For example, with Basler 1 picked by serial,
+Basler 2 on the PLC's trigger, and an EVK4 recording, tick only Basler 1.
+Event cameras (an EVK4) are never buffered: they have no record gate and
+keep recording their .raw as usual.
+
+Start checks only the ticked cameras. It names a ticked camera left on
+Continuous. If none of the ticked cameras is in a run, the plugin does
+nothing in that run and does not open the port. The setting is kept as
+`cameras`: "" for all, the slot names separated by commas
+(`cam1,cam3`), or `(none)`.
+
+Any frame camera with a camera plugin works, webcams included (the webcam
+example in `examples/typhon_plugins/example_webcam/`): "Triggered:
+snapshot" from Software needs no hardware trigger. A Raspberry Pi camera
+works the same way once it is reachable as a camera: as a USB (UVC) webcam,
+or through a camera plugin of its own (none exists yet).
+
 ## The serial side (set per machine)
 
 The device that sends the messages, and its settings, differ between

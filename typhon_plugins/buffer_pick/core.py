@@ -134,6 +134,21 @@ class PickSettings:
     memory_gb: float = 4.0
     simulated_every_s: float = 3.0
     simulated_text: str = "TRIG"
+    #: The cameras buffered, by slot name (cam1, cam2 ...), comma
+    #: separated; "" buffers every triggered frame camera (Andy, 30
+    #: November 2026: one Basler picked by serial while another takes the
+    #: PLC's triggers and an EVK4 records).
+    cameras: str = ""
+
+    def chosen(self) -> Tuple[str, ...]:
+        """The cameras ticked, or () for every one."""
+        return tuple(n.strip() for n in str(self.cameras or "").split(",")
+                     if n.strip())
+
+    def buffers(self, camera: str) -> bool:
+        """Whether `camera` is buffered."""
+        chosen = self.chosen()
+        return not chosen or str(camera) in chosen
 
     @classmethod
     def from_values(cls, values: Mapping[str, Any]) -> "PickSettings":
