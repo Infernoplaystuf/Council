@@ -632,6 +632,22 @@ camera live — into a window of its own. Move it to another monitor and press
 capturing or playing meanwhile. Each press opens another window with its own
 copy; scroll to zoom, drag to pan, **Fit** to see all of it.
 
+Along the bottom of the window a toggle picks what it shows:
+
+* **Picture + slider** — one saved picture, with a slider of its own over
+  the camera's saved pictures (the main slider is left where it was). It
+  starts on the picture you popped out and follows new ones while it sits
+  on the last.
+* **Live** — the camera's live stream (redrawn up to 15 times a second; zoom
+  and pan stay put between frames). It opens live when the main view was
+  live.
+
+With several cameras connected a dropdown beside the toggle picks the camera,
+so each camera can be watched in a large window of its own instead of a
+**Multicam** tile: press **Pop out** once per camera and pick one in each.
+For a camera that is not the one shown, Picture + slider lists its folder of
+the latest run of several cameras.
+
 So: capture into a local folder, press **Stop**, then copy the whole run to
 the NAS. Everything is closed at Stop, so nothing is locked while you copy.
 
