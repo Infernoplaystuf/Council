@@ -2338,6 +2338,13 @@ def pump(show: Callable[[Any], Any],
     and it is the cheap path: the generated to_qimage sends an array straight
     to QImage with no PIL round trip.
     """
+    return _pump_frame(show, say) is not None
+
+
+def _pump_frame(show: Callable[[Any], Any],
+                say: Optional[Callable[[str], Any]] = None) -> Any:
+    """pump(), returning the frame it showed (or None), so the tick can
+    hand the same frame to the live pop-outs."""
     _watch_capture()
     frame = latest()
     if frame is not None:
@@ -2345,7 +2352,7 @@ def pump(show: Callable[[Any], Any],
         _LIVE.shown_aoi = _aoi_of(frame)
         _LIVE.shown_reduce = _reduce_of(frame)
     _report(say, frame)
-    return frame is not None
+    return frame
 
 
 def _display_image(frame: Any) -> Any:
@@ -3253,8 +3260,12 @@ def _tick(show: Callable[[Any], Any], say: Optional[Callable[[str], Any]],
         say = lambda text: plain(f"{name}: {text}")          # noqa: E731
     if reviewer is None:
         _poll_job()
-        pump(show, say)
-        _feed_tiles(_tend_others())
+        if _popout_wants_live(_RIG.active.name):
+            _manage_preview(True)
+        frame = _pump_frame(show, say)
+        others = _tend_others()
+        _feed_tiles(others)
+        _feed_popouts(others, frame)
         return
     if reviewer is not _LIVE.reviewer:
         # A window that is no longer the attached one (closed, or replaced by
@@ -3265,7 +3276,10 @@ def _tick(show: Callable[[Any], Any], say: Optional[Callable[[str], Any]],
     _watch_capture()
     _capture_button_state()
     try:
-        _manage_preview(bool(reviewer.wants_preview()))
+        # A pop-out watching the shown camera live keeps its stream going
+        # while the main view is on the raw view.
+        _manage_preview(bool(reviewer.wants_preview())
+                        or _popout_wants_live(_RIG.active.name))
     except Exception as exc:                              # noqa: BLE001
         _LIVE.idle = f"Live view: {exc}"
         _LIVE.reported = False
@@ -3274,7 +3288,9 @@ def _tick(show: Callable[[Any], Any], say: Optional[Callable[[str], Any]],
         _LIVE.shown_aoi = _aoi_of(frame)
         _LIVE.shown_reduce = _reduce_of(frame)
     _report(say, frame)
-    _feed_tiles(_tend_others(), frame)
+    others = _tend_others()
+    _feed_tiles(others, frame)
+    _feed_popouts(others, frame)
 
 
 def _tile_picked(name: str) -> None:
@@ -6058,7 +6074,10 @@ def pop_out() -> Dict[str, Any]:
     """Copy the picture on screen into a window of its own. Script-linkable.
 
     The window can go full screen (F11) on any monitor while the app carries
-    on; each press opens another with its own copy.
+    on; each press opens another with its own copy. Its toggle shows either
+    one saved picture with a slider of its own, or a camera live (Andy,
+    7 December 2026): several pop-outs, one per camera, are each camera
+    larger than a Multicam tile. It opens live when the main view was live.
     """
     canvas = _LIVE.canvas
     if canvas is None:
@@ -6067,16 +6086,103 @@ def pop_out() -> Dict[str, Any]:
 
     reviewer = _LIVE.reviewer
     title = reviewer.describe_shown() if reviewer is not None else "Camera"
-    window = popping.pop_out(canvas, title)
+    camera = _RIG.active.name if _LIVE.device is not None else ""
+    live = bool(camera) and _main_view_live(reviewer)
+    shown = ""
+    if reviewer is not None and not live:
+        held = getattr(reviewer, "_shown", None)
+        if held and held[0] == "png":
+            shown = str(held[2])
+    window = popping.pop_out(canvas, title, source=_PopSource(),
+                             camera=camera,
+                             mode="live" if live else "picture",
+                             shown_path=shown)
     if window is None:
         said = "Nothing to pop out yet — the picture is empty."
     else:
         _LIVE.popouts = [w for w in _LIVE.popouts if _alive(w)] + [window]
+        title = window.windowTitle()
         said = f"Popped out: {title}"
     view = said
     if reviewer is not None:
         view = reviewer._note_for(said[:60])
     return {"summary": said, "view": view}
+
+
+def _main_view_live(reviewer: Any) -> bool:
+    """The main view is drawing the active camera live (not a saved frame,
+    not the raw view)."""
+    session = _LIVE.session
+    if session is None or not session.running:
+        return False
+    if reviewer is None:
+        return True
+    return bool(getattr(reviewer, "live", False)) and \
+        getattr(reviewer, "mode", "") != "raw"
+
+
+class _PopSource:
+    """What a pop-out window may show (council_qt.widgets.pop_out): the
+    connected cameras, each one's saved pictures, and whether it streams."""
+
+    def cameras(self) -> List[str]:
+        return [slot.name for slot in _RIG.connected()]
+
+    def can_live(self, name: str) -> bool:
+        try:
+            slot = _RIG.slot(str(name))
+        except Exception:                                 # noqa: BLE001
+            return False
+        return slot.device is not None
+
+    def files(self, name: str) -> List[str]:
+        """The camera shown: the main slider's pictures. Another camera:
+        its folder of the latest run of several cameras, if it was in it."""
+        reviewer = _LIVE.reviewer
+        if name == _RIG.active.name or not name:
+            return list(getattr(reviewer, "files", []) or [])
+        rr = _LIVE.rig_run
+        folder = (rr or {}).get("folders", {}).get(name)
+        if not folder:
+            return []
+        from council_qt.widgets.capture_review import list_images
+        return list_images(str(folder))
+
+
+def _live_popouts() -> List[Any]:
+    """The pop-outs still open, the closed ones forgotten."""
+    alive = [w for w in _LIVE.popouts if _alive(w)]
+    if len(alive) != len(_LIVE.popouts):
+        _LIVE.popouts = alive
+    return alive
+
+
+def _popout_wants_live(name: str) -> bool:
+    for window in _live_popouts():
+        wants = getattr(window, "wants_live", None)
+        if callable(wants) and wants() == name:
+            return True
+    return False
+
+
+def _feed_popouts(others: List[tuple], shown: Any = None) -> None:
+    """Each live pop-out gets its camera's newest frame of this tick:
+    `shown` for the active camera, the others' from _tend_others."""
+    windows = _live_popouts()
+    if not windows:
+        return
+    frames = {slot.name: frame for slot, frame in others}
+    frames[_RIG.active.name] = shown
+    for window in windows:
+        wants = getattr(window, "wants_live", None)
+        name = wants() if callable(wants) else ""
+        frame = frames.get(name) if name else None
+        if frame is None:
+            continue
+        try:
+            window.show_live(frame.image, getattr(frame, "meta", None))
+        except RuntimeError:                              # closed meanwhile
+            continue
 
 
 def _alive(window: Any) -> bool:

@@ -1038,6 +1038,86 @@ def test_nothing_to_pop_out_says_so(ui, tmp_path):
     assert "Nothing to pop out" in frame_camera.pop_out()["summary"]
 
 
+def test_a_pop_out_slides_through_saved_pictures_of_its_own(ui, tmp_path):
+    """Picture + slider (Andy, 7 December 2026): the window's own slider
+    picks saved pictures; the main view stays where it was."""
+    saved_run(tmp_path, count=5, raw=False)
+    ui.ports.capture_folder.set(str(tmp_path))
+    pump(0.3)
+    drag(ui._capture_review, 1)
+    pump(0.1)
+    frame_camera.pop_out()
+    window = frame_camera._LIVE.popouts[-1]
+    assert window.mode == "picture"
+    assert window.slider.maximum() == 4 and window.slider.value() == 1
+    assert not window.live_btn.isEnabled(), "no camera to watch live"
+    window.slider.setValue(3)
+    pump(0.05)
+    assert window.windowTitle() == f"{RUN}_frame_000004.png"
+    assert "4 / 5" in window.where.text()
+    assert ui._capture_review.scrubber.get() == 1, "main slider untouched"
+    window.set_mode("live")                   # nothing to watch: stays put
+    assert window.mode == "picture"
+    window.close()
+
+
+def test_pop_outs_show_each_camera_live_in_its_own_window(ui, tmp_path):
+    """Live (Andy, 7 December 2026): one pop-out per camera, each fed its
+    own camera's frames, larger than a Multicam tile."""
+    ui.ports.capture_folder.set(str(tmp_path))
+    rows = frame_camera.list_cameras()["rows"]
+    frame_camera.connect(simulated_row(rows, "frame"))
+    frame_camera.connect(simulated_row(rows, "event"))
+    try:
+        assert pump_until(lambda: ui._capture_review.live)
+        frame_camera.pop_out()
+        second = frame_camera._LIVE.popouts[-1]
+        assert second.mode == "live" and second.camera == "cam2"
+        frame_camera.pop_out()
+        first = frame_camera._LIVE.popouts[-1]
+        first.set_camera("cam1")
+        assert first.windowTitle() == "cam1 · live"
+        assert not first.camera_box.isHidden()
+        for window in (first, second):
+            window._base_before = window.canvas._base
+            window._last_live = 0.0
+        assert pump_until(lambda: all(
+            w.canvas._base is not None and w.canvas._base is not
+            w._base_before for w in (first, second)))
+        # Each shows its own camera: the frame camera's picture is not the
+        # event camera's.
+        assert first.canvas._base.size() != second.canvas._base.size() or \
+            first.canvas._base != second.canvas._base
+        assert first.where.text().startswith("Live · cam1")
+        # Back to a saved picture, and live again.
+        first.set_mode("picture")
+        assert first.mode == "picture" and first.slider.isVisibleTo(first)
+        first.set_mode("live")
+        assert first.mode == "live" and not first.slider.isVisibleTo(first)
+        first.close()
+        second.close()
+        pump(0.05)
+        assert frame_camera._live_popouts() == []
+    finally:
+        frame_camera.shutdown()
+
+
+def test_only_a_live_pop_out_asks_for_its_cameras_stream(ui):
+    rows = frame_camera.list_cameras()["rows"]
+    frame_camera.connect(simulated_row(rows, "frame"))
+    try:
+        assert pump_until(lambda: ui._capture_review.live)
+        frame_camera.pop_out()
+        window = frame_camera._LIVE.popouts[-1]
+        assert frame_camera._popout_wants_live(frame_camera._RIG.active.name)
+        window.set_mode("picture")
+        assert not frame_camera._popout_wants_live(
+            frame_camera._RIG.active.name)
+        window.close()
+    finally:
+        frame_camera.shutdown()
+
+
 def test_the_raw_view_uses_the_runs_own_window(ui, tmp_path):
     """A run captured at 200 fps has 5 ms pictures; its raw view too."""
     rv = ui._capture_review
