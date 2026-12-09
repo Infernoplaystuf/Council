@@ -131,7 +131,11 @@ RAW_FILE = "_events.raw"
 #: of any run file, council_core.plugin_host.discover).
 #: The PLC trigger plugin's fan-blade phase log (typhon_plugins/plc/fan.py).
 BLADE_PHASE_FILE = "_blade_phase.csv"
-BUILTIN_FILES = (RAW_FILE, TRIGGERS_FILE, BLADE_PHASE_FILE)
+#: The Prophesee plugin's settings log (typhon_plugins/prophesee/
+#: settings_log.py): every EVK4 setting change during a run.
+EVK_SETTINGS_LOG_FILE = "_evk_settings_log.csv"
+BUILTIN_FILES = (RAW_FILE, TRIGGERS_FILE, BLADE_PHASE_FILE,
+                 EVK_SETTINGS_LOG_FILE)
 
 #: Every field of schema 1, and which plugins must give it.
 REQUIRED = ("schema", "id", "short", "name", "version", "api", "kind",

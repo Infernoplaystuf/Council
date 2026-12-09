@@ -23,13 +23,24 @@ wizard: the Metavision SDK or OpenEB, the Python versions its bindings are
 built for, the EVK4's USB driver, and checks that the SDK imports and finds
 a camera (council_core/camera_setup.py's EVK guide and checks, which do not
 move). It has no scan page.
+
+THE SETTINGS LOG (Andy, 9 December 2026)
+Every camera this plugin opens is watched (settings_log.Watch): while a
+run records, `<run>_evk_settings_log.csv` beside `<run>_events.raw` holds
+every setting at Start, each change with its old and new value, the PC's
+time, the seconds into the run and into the .raw, and every setting at
+Stop. Its run hooks (manifest "run_hooks") open and close it; nothing in
+Typhon's core changed for it.
 """
 from __future__ import annotations
 
+import weakref
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
+
+from . import settings_log
 
 #: The settings groups an EVK4 describes (EvkSettings).
 GROUPS = ("Biases", "Event rate controller", "Anti-flicker",
@@ -51,6 +62,20 @@ RAW_VIEW = api.ReviewSource(name="raw", label="Raw", suffix=RAW_SUFFIX,
                             open=open_raw, opens_while_recording=False)
 
 
+def _same_camera(a: Any, b: Any) -> bool:
+    """The same camera: the same object, or the same backend and key (the
+    open camera's info gains its model, which the slot's may not have)."""
+    if a is None or b is None:
+        return False
+    if a is b or a == b:
+        return True
+    key_a = (getattr(a, "backend", None), getattr(a, "key", None)
+             or getattr(a, "serial", None))
+    key_b = (getattr(b, "backend", None), getattr(b, "key", None)
+             or getattr(b, "serial", None))
+    return key_a[1] is not None and key_a == key_b
+
+
 class PropheseePlugin:
     """Prophesee event cameras (camera plugin)."""
 
@@ -63,11 +88,19 @@ class PropheseePlugin:
 
     def __init__(self) -> None:
         self.ctx: Optional[api.PluginContext] = None
+        #: Every camera opened, watched for the settings log (weakly: a
+        #: closed and dropped camera is forgotten).
+        self._watches: "weakref.WeakKeyDictionary[Any, settings_log.Watch]" \
+            = weakref.WeakKeyDictionary()
+        #: The run's logs: run name -> [Watch].
+        self._logging: Dict[str, List[settings_log.Watch]] = {}
 
     def activate(self, ctx: api.PluginContext) -> None:
         self.ctx = ctx
 
     def deactivate(self) -> None:
+        for run in list(self._logging):
+            self._stop_logs(run)
         self.ctx = None
 
     def _backend(self) -> Any:
@@ -86,7 +119,81 @@ class PropheseePlugin:
         if getattr(info, "backend", "") != self.backend:
             raise api.CameraError(f"{getattr(info, 'label', info)} is not a "
                                   f"Prophesee camera")
-        return self._backend().open(info)
+        device = self._backend().open(info)
+        self.watch(device)
+        return device
+
+    # -- the settings log (settings_log) -------------------------------------
+    def _say(self, text: str) -> None:
+        ctx = self.ctx
+        if ctx is not None:
+            try:
+                ctx.say(text)
+            except Exception:                             # noqa: BLE001
+                pass
+
+    def watch(self, device: Any) -> Optional[settings_log.Watch]:
+        """Watch `device` for the settings log. A camera that cannot be
+        watched is still used: the log is never in the way of a camera."""
+        try:
+            made = settings_log.Watch(device, self._say).attach()
+        except Exception as exc:                          # noqa: BLE001
+            self._say(f"EVK4 settings log: cannot follow this camera's "
+                      f"settings ({type(exc).__name__}: {exc}); it records "
+                      f"without a settings log")
+            return None
+        try:
+            self._watches[device] = made
+        except TypeError:
+            return None
+        return made
+
+    def _devices_by_camera(self, names: Any) -> Dict[str, settings_log.Watch]:
+        """The watched cameras among the run's camera slots `names`."""
+        ctx = self.ctx
+        handles = ctx.cameras() if ctx is not None else {}
+        out: Dict[str, settings_log.Watch] = {}
+        for name in names:
+            handle = handles.get(name)
+            info = getattr(handle, "info", None)
+            if info is None:
+                continue
+            for device, made in list(self._watches.items()):
+                if _same_camera(getattr(device, "info", None), info):
+                    out[name] = made
+                    break
+        return out
+
+    def on_run_started(self, run: Any) -> None:
+        """A run records: each EVK4 of it starts its settings log."""
+        if self.ctx is None:
+            return
+        started: List[settings_log.Watch] = []
+        for name, made in self._devices_by_camera(run.folders).items():
+            folder = run.folders[name]
+            try:
+                handle = self.ctx.create_file(
+                    folder, f"{run.run}{settings_log.SUFFIX}")
+            except Exception as exc:                      # noqa: BLE001
+                self._say(f"EVK4 settings log: not written for {name} "
+                          f"({exc})")
+                continue
+            made.start(handle, run.started)
+            started.append(made)
+        if started:
+            self._logging[run.run] = started
+
+    def on_run_finished(self, run: Any) -> None:
+        """The run has stopped: every setting again, the logs closed."""
+        self._stop_logs(run.run)
+        return None
+
+    def _stop_logs(self, run: str) -> None:
+        for made in self._logging.pop(run, []):
+            try:
+                made.stop()
+            except Exception:                             # noqa: BLE001
+                pass
 
     def capabilities(self, device: Any) -> FrozenSet[str]:
         """What the opened camera says of itself: an event stream drawn as

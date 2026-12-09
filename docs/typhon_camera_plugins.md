@@ -95,7 +95,7 @@ The example's manifest:
 | `capabilities` | camera plugins | What your cameras **can** have (section 7). Each opened camera confirms its own. It may never confirm one that isn't listed here. |
 | `network` | no | `"none"` (the default), `"camera-link"` (a camera on this PC's local network, such as GigE), or `"internet"` (refused unless the user ticks **Allow internet** for the plugin). |
 | `python` | no | Python packages the plugin can't load without, as **import names** with optional bounds: `["numpy>=1.24", "cv2"]`. A missing one turns the plugin off and the Plugins window says what to install. Typhon never installs anything. For a camera SDK, it's usually better to leave it out and have `available()` say what to install (the example does this). |
-| `contributes` | no | For a camera plugin: `"setup"` puts your camera family in the set-up wizard (section 8); `"review_source"` gives the review slider a raw file of the camera's own; `"presets"` keeps values of your own in each camera's presets. |
+| `contributes` | no | For a camera plugin: `"setup"` puts your camera family in the set-up wizard (section 8); `"review_source"` gives the review slider a raw file of the camera's own; `"presets"` keeps values of your own in each camera's presets; `"run_hooks"` gives the plugin `on_run_started(run)` and `on_run_finished(run)` (section 4.1), as a feature plugin gets them. |
 | `files` | no | Run-file endings your plugin writes: `_<short>_<what>.<ext>`, for example `_therm_temps.csv`. |
 
 Typhon rejects a manifest with unknown fields, duplicate keys, NaN, or text
@@ -138,6 +138,28 @@ class AcmePlugin:
 | `categories()` | Which settings tab each settings group goes in. `api.CategoryHints()` with no arguments gives each group a tab of its own. |
 | `record_fields(device)` | A small dict of plain JSON (numbers, text, lists, dicts) saved into each run's camera record: firmware, sensor temperature, and so on. |
 | `review_source()` | `None`, unless your camera writes its own raw file that the review slider should show (the Prophesee plugin's `.raw`). |
+
+### 4.1 Run hooks in a camera plugin: a run file of the camera's own
+
+A camera plugin may also list `"run_hooks"` in `contributes`. Typhon then
+calls `on_run_started(run)` once the recording has begun and
+`on_run_finished(run)` once it has ended (`run` is an `api.RunInfo`: the
+run's name, its folders by camera slot, and when it started). In
+`on_run_started`, `self.ctx.create_file(run.folders[slot],
+f"{run.run}<ending>")` makes a run file beside the camera's other files,
+once, never over an existing one. Declare the ending in `files`. To find the
+slots that hold your cameras, compare `self.ctx.cameras()[slot].info` with
+the `CameraInfo` of each device you opened. Its `backend` and `key` match,
+though the opened camera's info may have more fields filled in.
+
+The built-in Prophesee plugin uses this for its **settings log**,
+`<run>_evk_settings_log.csv` (`typhon_plugins/prophesee/settings_log.py`).
+It writes every setting at Start, each change while the run records (with
+the old value, the new value, the PC's time, the seconds into the run and
+into the .raw), and every setting at Stop. The plugin sees each change by
+wrapping `settings_provider()` and `set_roi()` on the one device object
+that `open()` returned, never on the class, and only writes down what
+happened. A plugin of yours can do the same for its own cameras.
 
 **Threads and time limits.** `activate`, `deactivate` and `discover` run on
 the UI thread, so keep them quick (`discover` may take a second or two).

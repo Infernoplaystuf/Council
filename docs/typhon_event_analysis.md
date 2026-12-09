@@ -86,6 +86,19 @@ The tabs are the script's, with the same boxes, defaults and checks.
   `<run>_events.raw`.
 - **Settings are kept.** The boxes are saved in the project's settings on
   every start.
+- **A settings file with every result** (Andy, 9 December 2026). Each
+  analysis, except the calibration tab, writes `<name>_settings.json` beside
+  its outputs before it starts (rectify uses its MP4's name). The file holds:
+  - the tab and the time it started;
+  - the recording;
+  - every box of the tab as typed, by its label;
+  - the values the analysis ran with;
+  - `camera_settings_log`: the EVK4 settings log written beside the
+    recording during its run, `<run>_evk_settings_log.csv`, or null when
+    there is none.
+
+  A rerun with the same name gets `<name>_001_settings.json`, the same way
+  its outputs get `<name>_001.mp4`.
 - **One analysis at a time.** It runs on its own thread, and Stop sets the
   script's stop flag.
 

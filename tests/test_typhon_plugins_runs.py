@@ -494,7 +494,7 @@ def test_the_host_registers_every_plugins_run_files(host, home, tmp_path):
 
 def test_the_prophesee_manifest_declares_its_raw_file():
     m = pm.read(BUILTIN / "prophesee", builtin=True)
-    assert m.files == ("_events.raw",)
+    assert m.files == ("_events.raw", "_evk_settings_log.csv")
     trig = pm.read(BUILTIN / "trigger", builtin=True)
     assert trig.files == ("_capture_triggers.csv",)
 
