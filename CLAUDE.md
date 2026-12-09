@@ -273,6 +273,11 @@ same list.
   melt-pool paths, raindrops, smoke plumes and the laser proxy; its analyses
   are in `council_core/event_analysis.py`; it reads .raw with the HAL alone,
   and .npz events with no SDK): `docs/typhon_event_analysis.md`.
+- The EVK4 settings log (`<run>_evk_settings_log.csv` beside the .raw:
+  every setting at Start and Stop, each change with old / new and the PC,
+  run and .raw clocks; the Prophesee camera plugin's run hooks, the device's
+  own methods wrapped, no core change) and the event analysis's
+  `<name>_settings.json`: `docs/handoff/typhon_evk_settings_log_2026-12-09.md`.
 - The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
   of a triggered run kept in memory, and the ones around each serial
   message saved, with a max frame and a 32-bit sum frame; the serial port

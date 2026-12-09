@@ -33,6 +33,13 @@ WHAT IT ADDS TO THE SCRIPT
   * An output directory left empty is "<recording>_analysis" beside it.
   * Nothing is overwritten: outputs take the next free name.
   * The boxes are kept in the project's settings.
+  * Each analysis writes `<name>_settings.json` beside its outputs (Andy,
+    9 December 2026): the tab, when it ran, the recording, every box of
+    the tab as typed and the values the analysis ran with, and the EVK4
+    settings log beside the recording when there is one — so every result
+    can be traced back to its settings. Never written over: a rerun with
+    the same name gets <name>_001_settings.json, as its outputs get
+    <name>_001.mp4 ...
 
 THREADS
 One analysis at a time, on a thread of its own; Stop sets the script's stop
@@ -41,6 +48,7 @@ nothing calls into Qt from the worker.
 """
 from __future__ import annotations
 
+import json
 import os
 import threading
 import time
@@ -53,6 +61,13 @@ import typhon_plugin_api as api
 from typhon_plugin_api import builtin
 
 from . import forms
+
+#: The settings file each analysis writes beside its outputs.
+SETTINGS_SUFFIX = '_settings.json'
+#: The EVK4 settings log a recording may have beside it (the Prophesee
+#: plugin's settings_log.SUFFIX).
+EVK_SETTINGS_LOG = '_evk_settings_log.csv'
+RAW_SUFFIX = '_events.raw'
 
 #: Recordings "Latest recording" looks for in the capture folder.
 RECORDING_SUFFIXES = ('.raw', '.dat', '.npz', '.avi', '.mp4', '.mkv', '.mov')
@@ -67,6 +82,62 @@ LOG_LINES = 2000
 def engine() -> Any:
     """council_core.event_analysis."""
     return builtin.event_analysis()
+
+
+def _free(folder: str, stem: str, suffix: str) -> str:
+    """<folder>/<stem><suffix>, or _001, _002 ... when it exists (the same
+    numbering as the outputs, council_core.event_analysis.free_path)."""
+    n = 0
+    while True:
+        name = stem if n == 0 else f'{stem}_{n:03d}'
+        path = os.path.join(folder, name + suffix)
+        if not os.path.exists(path):
+            return path
+        n += 1
+
+
+def camera_log_for(recording: str) -> Optional[str]:
+    """The EVK4 settings log written beside `recording` during its run
+    (<run>_evk_settings_log.csv beside <run>_events.raw), or None."""
+    if not recording:
+        return None
+    name = os.path.basename(recording)
+    if not name.endswith(RAW_SUFFIX):
+        return None
+    log = os.path.join(os.path.dirname(os.path.abspath(recording)),
+                       name[:-len(RAW_SUFFIX)] + EVK_SETTINGS_LOG)
+    return log if os.path.isfile(log) else None
+
+
+def write_settings(folder: str, stem: str, tab: str,
+                   values: Mapping[str, Any], args: Mapping[str, Any]
+                   ) -> str:
+    """Write `<stem>_settings.json` in `folder`: the tab, the time, the
+    recording, the tab's boxes as typed (`values`) and the values the
+    analysis ran with (`args`). Never over an existing file. Its path."""
+    form = next((t for t in forms.TABS if t.key == tab), None)
+    boxes: Dict[str, Any] = {}
+    if form is not None:
+        for group in form.groups:
+            for f in group.fields:
+                if f.key in values:
+                    boxes[f.label] = values[f.key]
+    recording = str(args.get('path', '') or '')
+    doc = {
+        'analysis': form.title if form is not None else tab,
+        'tab': tab,
+        'started': time.strftime('%Y-%m-%dT%H:%M:%S'),
+        'recording': recording,
+        'camera_settings_log': camera_log_for(recording),
+        'boxes': boxes,
+        'ran_with': dict(args),
+    }
+    text = json.dumps(doc, indent=2, default=str)
+    os.makedirs(folder, exist_ok=True)
+    path = _free(folder, stem, SETTINGS_SUFFIX)
+    with open(path, 'x', encoding='utf-8') as handle:
+        handle.write(text + '\n')
+    return path
 
 
 class Job:
@@ -231,6 +302,7 @@ class EventAnalysisPlugin:
 
         def run() -> None:
             try:
+                self._note_settings(job, tab, values, args)
                 job.result = work(job)
             except Exception as exc:                  # noqa: BLE001
                 job.error = str(exc) or type(exc).__name__
@@ -247,6 +319,28 @@ class EventAnalysisPlugin:
         self.job = job
         job.thread.start()
         return job, ''
+
+    def _note_settings(self, job: Job, tab: str, values: Mapping[str, Any],
+                       a: Mapping[str, Any]) -> None:
+        """The analysis's settings file beside its outputs; a failure is
+        said in the log and the analysis still runs."""
+        if tab == 'cal':
+            return            # no output of its own: the homography JSON
+        if tab == 'rect':
+            out = os.path.abspath(str(a.get('output', '')))
+            folder = os.path.dirname(out)
+            stem = os.path.splitext(os.path.basename(out))[0]
+        else:
+            folder = str(a.get('folder', ''))
+            stem = str(a.get('name', '') or tab)
+        if not folder:
+            return
+        try:
+            path = write_settings(folder, stem, tab, values, a)
+        except Exception as exc:                          # noqa: BLE001
+            job.log(f'The settings file was not written: {exc}')
+            return
+        job.log(f'Settings saved to {path}')
 
     def _work(self, tab: str, a: Dict[str, Any]) -> Callable[[Job], Any]:
         ea = engine()

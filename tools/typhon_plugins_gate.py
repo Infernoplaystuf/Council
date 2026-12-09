@@ -89,6 +89,7 @@ TYPHON_FILES = (
     "tests/test_typhon_multicamera.py",
     "tests/test_openeb_install.py",
     "tests/test_raw_pictures.py",
+    "tests/test_typhon_prophesee_settings_log.py",   # EVK4 settings log
     "tests/test_basler_real.py",       # collects nothing outside `pylon`
     # the libraries the feature plugins will wrap (Barbie v1-v3 use them too)
     "tests/test_frame_classes.py",

@@ -3,7 +3,7 @@
   "id": "typhon.prophesee",
   "short": "evk",
   "name": "Prophesee event cameras",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "kind": "camera",
   "entry": "plugin:PropheseePlugin",
@@ -11,10 +11,12 @@
   "python": [],
   "contributes": [
     "review_source",
-    "setup"
+    "setup",
+    "run_hooks"
   ],
   "files": [
-    "_events.raw"
+    "_events.raw",
+    "_evk_settings_log.csv"
   ],
   "network": "none",
   "capabilities": [

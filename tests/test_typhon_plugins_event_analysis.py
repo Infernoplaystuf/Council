@@ -439,6 +439,44 @@ def test_the_plugin_runs_one_analysis_at_a_time_and_stops(tmp_path):
     assert none is None and "RAW or DAT" in why3
 
 
+def test_each_analysis_writes_its_settings_beside_its_outputs(tmp_path):
+    """Andy, 9 December 2026: every result traced back to its settings —
+    <name>_settings.json with the boxes, the values run with, and the EVK4
+    settings log beside the recording; a rerun never writes over it."""
+    plugin = EventAnalysisPlugin()
+    src = moving_blob(tmp_path, ms=200)
+    out = tmp_path / "out"
+    v = forms.defaults()
+    v.update(vel_input=src, vel_folder=str(out), vel_name='arrows',
+             vel_slice='1000')
+    for _ in range(2):
+        job, why = plugin.start('vel', v)
+        assert why == "" and job.done.wait(60) and job.error == ""
+    first = json.loads((out / "arrows_settings.json").read_text("utf-8"))
+    assert first["tab"] == "vel" and first["recording"] == src
+    assert first["ran_with"]["settings"]["slice_us"] == 1000
+    assert first["boxes"]["Output base filename"] == "arrows"
+    assert first["camera_settings_log"] is None
+    assert (out / "arrows_001_settings.json").is_file()
+    assert any("Settings saved to" in line for line in job.lines)
+
+
+def test_the_settings_file_names_the_evk4_settings_log(tmp_path):
+    from typhon_plugins.event_analysis import plugin as ea_plugin
+    raw = tmp_path / "run_0001_events.raw"
+    raw.write_bytes(b"")
+    (tmp_path / "run_0001_evk_settings_log.csv").write_text("x\n")
+    assert ea_plugin.camera_log_for(str(raw)) == str(
+        tmp_path / "run_0001_evk_settings_log.csv")
+    assert ea_plugin.camera_log_for(str(tmp_path / "other.raw")) is None
+    path = ea_plugin.write_settings(str(tmp_path / "o"), "smoke", "smoke",
+                                    {"smoke_slice": "500"},
+                                    {"path": str(raw), "name": "smoke"})
+    doc = json.loads(Path(path).read_text("utf-8"))
+    assert doc["camera_settings_log"].endswith("run_0001_evk_settings_log.csv")
+    assert doc["analysis"].startswith("6. Smoke")
+
+
 def test_latest_recording_is_the_newest_run_file(tmp_path):
     plugin = EventAnalysisPlugin()
     old = tmp_path / "run1" / "evk"
