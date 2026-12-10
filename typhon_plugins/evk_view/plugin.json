@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "typhon.evk_view",
+  "short": "evkview",
+  "name": "EVK4 view",
+  "version": "0.1.0",
+  "api": "1.0",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:EvkViewPlugin",
+  "needs": [],
+  "python": [],
+  "contributes": [
+    "panel"
+  ],
+  "files": [],
+  "network": "none"
+}

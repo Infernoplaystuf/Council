@@ -519,6 +519,28 @@ def _openeb_bat() -> str:
         "exit /b %CODE%", ""])
 
 
+#: The EVK4 settings check (typhon_plugins/prophesee/evk_check.py, Andy,
+#: 10 December 2026), started by check_evk.bat in a camera app's export.
+EVK_CHECK_MODULE = "typhon_plugins.prophesee.evk_check"
+
+
+def _evk_check_bat() -> str:
+    return "\r\n".join([
+        "@echo off",
+        "REM Checks that each EVK4 setting reaches the camera: changes one",
+        "REM at a time, measures the event rate before and after, and puts",
+        "REM every setting back. Close the app (and Metavision Studio) first.",
+        "REM Options: --serial S  --seconds N",
+        "setlocal",
+        "set \"HERE=%~dp0\"",
+        *_FIND_PYTHON,
+        f"cd /d \"%HERE%{LIB_DIR}\"",
+        f"\"%PYTHON%\" -m {EVK_CHECK_MODULE} %*",
+        "set \"CODE=%ERRORLEVEL%\"",
+        "pause",
+        "exit /b %CODE%", ""])
+
+
 def _sh(name: str) -> str:
     return "\n".join([
         "#!/bin/sh",
@@ -732,6 +754,9 @@ EVK4 CAMERAS (PROPHESEE)
   folder). The EVK4's USB driver: save wdi-simple.exe from the link it
   prints in C:\\openeb or Downloads and run it again, or give --driver.
   install_openeb.bat --dry-run lists every step without doing any.
+  check_evk.bat (app closed) changes each EVK4 setting in turn, measures
+  the event rate before and after, puts everything back, and says which
+  settings reached the camera.
   Prophesee's own SDK installer (an account from Prophesee) works too.
   An EVK4 run records its .raw alone: no pictures while it records (tick
   "Save pictures while recording" in its settings for them too). The
@@ -807,6 +832,7 @@ WHAT IS IN THIS FOLDER
   run.bat, run.sh           start the app
   check.bat, check.sh       check this machine can run it
   install_openeb.bat        (camera apps) build the EVK4's OpenEB SDK
+  check_evk.bat             (camera apps) check EVK4 settings reach it
   requirements.txt          the Python packages it uses
   data/                     made on first run: this copy's own vault,
                             settings, plugin home and classifiers
@@ -959,6 +985,8 @@ def export_app(project_dir: Path, dest_parent: Path, *,
             if OPENEB_INSTALLER not in lib_files:
                 lib_files.append(OPENEB_INSTALLER)
             _write(staging / "install_openeb.bat", _openeb_bat())
+            if EVK_CHECK_MODULE in modules:
+                _write(staging / "check_evk.bat", _evk_check_bat())
         _write(staging / CHECK_SCRIPT, SETUP_CHECK.lstrip("\n"))
         _write(staging / "README.txt",
                _readme(name, required, optional, commit))

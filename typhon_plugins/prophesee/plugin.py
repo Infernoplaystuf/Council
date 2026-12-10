@@ -31,6 +31,16 @@ every setting at Start, each change with its old and new value, the PC's
 time, the seconds into the run and into the .raw, and every setting at
 Stop. Its run hooks (manifest "run_hooks") open and close it; nothing in
 Typhon's core changed for it.
+
+THE DENSITY VIEW AND THE EVENT RATE (Andy, 10 December 2026)
+Each EVK4 it opens gets a view (view.py): with Density on, each pixel of
+the live picture is as bright as its event count, on a fixed scale, so a
+bias change shows; and its events per window and kev/s are kept. The
+switch and the numbers are in the optional "EVK4 view" plugin's window
+(typhon_plugins/evk_view: a camera plugin may not import Qt). The camera check
+(evk_check.py: `python -m typhon_plugins.prophesee.evk_check`, or
+check_evk.bat in an exported app) tells whether each setting reaches the
+camera, by the event rate before and after it.
 """
 from __future__ import annotations
 
@@ -40,7 +50,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
 
-from . import settings_log
+from . import settings_log, view
 
 #: The settings groups an EVK4 describes (EvkSettings).
 GROUPS = ("Biases", "Event rate controller", "Anti-flicker",
@@ -121,6 +131,10 @@ class PropheseePlugin:
                                   f"Prophesee camera")
         device = self._backend().open(info)
         self.watch(device)
+        try:
+            view.View(device).attach()
+        except Exception:                                 # noqa: BLE001
+            pass                    # the usual picture: never in the way
         return device
 
     # -- the settings log (settings_log) -------------------------------------

@@ -105,11 +105,11 @@ def plugin_object(folder):
 # ======================================================================
 # The manifest and the hooks it names
 # ======================================================================
-def test_the_built_in_feature_plugins_are_the_seven():
+def test_the_built_in_feature_plugins_are_the_eight():
     assert FEATURE_IDS == ["typhon.trigger", "typhon.classify",
                            "typhon.timing", "typhon.crop",
                            "typhon.send_trigger", "typhon.event_analysis",
-                           "typhon.buffer_pick"]
+                           "typhon.buffer_pick", "typhon.evk_view"]
 
 
 def test_reading_their_manifests_imports_none_of_them():
