@@ -245,6 +245,13 @@ def _reexports(path: Path) -> Set[str]:
     return out
 
 
+#: The post-processing kit a drop-in post-processing plugin imports
+#: (typhon_plugin_api.postprocess; docs/typhon_camera_plugins.md 11.1).
+POSTPROCESS_KIT = ("typhon_plugin_api.postprocess",
+                   "typhon_plugin_api.postprocess_panel",
+                   "typhon_plugin_api.postprocess_child")
+
+
 def _builtin_plugin_modules(root: Path) -> Set[str]:
     """Every module of the built-in Typhon plugins: the plugin host loads
     them by name (typhon_plugins.<folder>.<entry>)."""
@@ -305,6 +312,10 @@ def council_modules(project_dir: Path,
                              "council_qt.widgets.classifier_picker"))
             if prefix == "council_core.plugin_host":
                 todo.extend(_builtin_plugin_modules(root))
+                # Post-processing plugins (a user's script; 11 December
+                # 2026) are drop-ins whose plugin.py imports the kit:
+                # nothing in Typhon imports it, so it is named here.
+                todo.extend(POSTPROCESS_KIT)
     return dict(sorted(found.items()))
 
 

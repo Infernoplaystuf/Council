@@ -144,6 +144,10 @@ def test_typhon_plugins_exports_and_starts(tmp_path, monkeypatch):
     assert (lib / "council_core/plugin_host.py").is_file()
     assert (lib / "typhon_plugins/trigger/plugin.json").is_file()
     assert (lib / "typhon_plugins/send_trigger/panel.py").is_file()
+    # The post-processing kit a drop-in plugin made from a script imports.
+    for kit in ("postprocess.py", "postprocess_panel.py",
+                "postprocess_child.py"):
+        assert (lib / "typhon_plugin_api" / kit).is_file(), kit
     checked = ae.check(result.folder)
     assert checked.ok, checked.output[-2000:]
 
