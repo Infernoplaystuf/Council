@@ -126,8 +126,8 @@ class PluginMaker(QDialog):
         self.script_edit = QLineEdit(script, self)
         self.script_edit.setObjectName("pm_script")
         row.addWidget(self.script_edit, 1)
-        self.browse_btn = self._button(row, "Browse…", self.browse_script)
-        self.read_btn = self._button(row, "Read", self.read_script)
+        self.browse_btn = self._add_button(row, "Browse…", self.browse_script)
+        self.read_btn = self._add_button(row, "Read", self.read_script)
         self.new_box = QCheckBox("New from a description", self)
         self.new_box.setObjectName("pm_new")
         self.new_box.toggled.connect(self._new_toggled)
@@ -151,8 +151,8 @@ class PluginMaker(QDialog):
             "optional: a run's folder or an event file (empty: a simulated "
             "5-picture run)")
         row.addWidget(self.sample_edit, 1)
-        self._button(row, "Folder…", self.browse_sample_folder)
-        self._button(row, "File…", self.browse_sample_file)
+        self._add_button(row, "Folder…", self.browse_sample_folder)
+        self._add_button(row, "File…", self.browse_sample_file)
         col.addLayout(row)
 
         row = QHBoxLayout()
@@ -207,15 +207,15 @@ class PluginMaker(QDialog):
         col.addWidget(low, 2)
 
         row = QHBoxLayout()
-        self.convert_btn = self._button(row, "Convert with the coder model",
+        self.convert_btn = self._add_button(row, "Convert with the coder model",
                                         self.convert)
-        self.test_btn = self._button(row, "Test", self.test)
-        self.make_btn = self._button(row, "Make plugin", self.make)
-        self.install_btn = self._button(row, "Install into Typhon",
+        self.test_btn = self._add_button(row, "Test", self.test)
+        self.make_btn = self._add_button(row, "Make plugin", self.make)
+        self.install_btn = self._add_button(row, "Install into Typhon",
                                         self.install)
-        self.stop_btn = self._button(row, "Stop", self.stop)
+        self.stop_btn = self._add_button(row, "Stop", self.stop)
         row.addStretch(1)
-        self._button(row, "Close", self.close)
+        self._add_button(row, "Close", self.close)
         col.addLayout(row)
 
         self.timer = QTimer(self)
@@ -227,7 +227,7 @@ class PluginMaker(QDialog):
             self.read_script()
 
     # -- small helpers --------------------------------------------------
-    def _button(self, row: QHBoxLayout, text: str,
+    def _add_button(self, row: QHBoxLayout, text: str,
                 slot: Callable[[], Any]) -> QPushButton:
         button = QPushButton(text, self)
         button.setObjectName("pm_" + "".join(
