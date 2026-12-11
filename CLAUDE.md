@@ -293,7 +293,8 @@ same list.
   `examples/typhon_plugins/example_postprocess/`; `python -m
   typhon_plugin_api.postprocess`; the Build tab's "Typhon plugin from
   script…", `council_core/postprocess_maker.py`, converting a script with
-  the coder model, testing, packaging, checking and installing it):
+  the coder model, testing, packaging, checking and installing it; an
+  approved one a tick box in Export app…, `app_export.dropin_plugins`):
   `docs/typhon_camera_plugins.md` section 11.1.
 - The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
   of a triggered run kept in memory, and the ones around each serial

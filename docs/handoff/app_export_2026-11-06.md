@@ -69,6 +69,16 @@ Council; that file went with the Tk shell, so a moved Council was never
 found. The marker is now `council_qt.py` (`gui_emit._ROOT_MARKER`); apps get
 it at their next Generate.
 
+## Your own approved plugins (11 December 2026)
+
+`plugin_choices` also lists each APPROVED plugin in the project's plugin
+home's `plugins` folder (`dropin_plugins`; a post-processing plugin made
+from a script is named "(post-processing)"). Ticked, `_copy_dropins` copies
+its folder (no `__pycache__`) into `data/plugin_home/plugins/` and approves
+it there with the copied files' sha256s and the same internet answer; its
+`NEEDS` are listed at the end of `requirements.txt`; `export.json` names it
+under `dropin_plugins`. Unticked or unapproved, nothing of it goes.
+
 ## Open
 
 - The exported app needs Python and the packages on the other machine; a

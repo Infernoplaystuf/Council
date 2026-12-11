@@ -424,8 +424,14 @@ never in `<vault>/classifiers`, the library the other apps share.
 **On and off.** **Plugins…** lists every plugin, built in or from someone
 else, of every kind (feature, trigger source, camera), each with a tick box.
 The Designer's **Export app…** asks the same: a tick box per plugin, written
-into the exported copy's plugin list. Every plugin's code goes with the
-export either way, so one left off can be ticked later.
+into the exported copy's plugin list. Every built-in plugin's code goes
+with the export either way, so one left off can be ticked later. A plugin
+of your own in the plugin home's `plugins` folder (copied in, or made by
+the Build tab) is listed there too once it is **approved**, named
+"(post-processing)" or "(your plugin)"; it goes only when ticked: its
+folder is copied into the export's `data/plugin_home/plugins/` (no
+`__pycache__`) and approved there as it was here, so the other PC asks
+nothing. A plugin not yet approved is not offered.
 
 **What Typhon reads, and when.** When Typhon starts (or opens a project, or
 you press **Rescan**), it reads every file of every plugin folder and
@@ -687,9 +693,12 @@ plugin: the script follows the contract, runs in a child process on a
 after a 3-frame recording with Run after each recording on (skipped, and
 said, when its `NEEDS` are not installed, or for `INPUT = "events"`).
 
-Exported apps (Designer **Export app…**) carry the kit; a post-processing
-plugin you add yourself is a drop-in, so copy its folder into the plugins
-folder on that PC and approve it there.
+Exported apps (Designer **Export app…**) carry the kit. Each approved
+post-processing plugin is a tick box in Export app…: ticked, it is copied
+into the export's own plugin home, approved and switched on there, and its
+`NEEDS` are listed at the end of the export's `requirements.txt` (they are
+installed into the Python its window uses). Left unticked, copy its folder
+into the plugins folder on that PC by hand and approve it there.
 
 The full API reference is `typhon_plugin_api/__init__.py`, and its working
 notes are `docs/typhon_plugin_api_notes.md`.
