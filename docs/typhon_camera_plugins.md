@@ -646,6 +646,32 @@ after each recording on, `on_run_finished` queues the script on each
 camera's part of the run and returns at once; the run's end record gets a
 block naming the output folders. Jobs run one at a time per plugin.
 
+**From the Council's Build tab.** **Typhon plugin from script…** (on the
+Build tab's top row) does all of this for you, offline, with the Council's
+own coder model (US-made models only):
+
+1. **Script**: the open `.py` file, or **Browse…**; or tick **New from a
+   description** and say what it should do. Your file is never changed.
+2. **Read**: a script that already follows the contract needs no model.
+3. **Convert with the coder model**: the model rewrites a copy into the
+   contract (hard-coded paths and constants, `argparse` options and Tk
+   boxes become `SETTINGS`; windows go; a shown plot becomes a saved PNG).
+   The copy is run on the **Sample recording** you give (a simulated
+   5-picture run when you give none); a problem goes back to the model,
+   three rounds at most, and it stops when the same problem comes back.
+4. **Side by side**: your script and the converted one (which you may
+   edit), and a table of every setting and the line it came from
+   ("line 6: THRESH = 40").
+5. **Test** runs it again as Typhon would. **Make plugin** writes the
+   plugin folder into `<vault>/typhon_postprocess/` and runs the check on
+   it. **Install into Typhon** copies it into the plugins folder; an
+   installed plugin of the same id is moved to
+   `<plugin home>/plugins_replaced/`, never written over. Then press
+   **Rescan** and **Review and approve…** in Typhon's Plugins….
+
+The code is `council_core/postprocess_maker.py` and
+`council_qt/widgets/postprocess_maker.py`.
+
 **From a command line** (a Council checkout on `PYTHONPATH`):
 
 ```
@@ -712,7 +738,9 @@ covers `typhon_plugin_api/`, `typhon_plugins/`,
 `camera_settings.py` (`Provider`, `Setting`), `camera_capabilities.py`,
 `council_qt/widgets/plugin_panels.py`, the fake host, the check command and
 the post-processing kit (`typhon_plugin_api/postprocess*.py`, with its
-example `examples/typhon_plugins/example_postprocess/`).
+example `examples/typhon_plugins/example_postprocess/`, and the Build tab's
+maker, `council_core/postprocess_maker.py`, whose prompt restates the
+contract).
 `tests/test_typhon_plugins_check.py` runs the example through the check, so a
 change that breaks the example fails the suite.
 

@@ -1,0 +1,521 @@
+"""
+council_qt.widgets.postprocess_maker — the Build tab's "Typhon plugin from
+script…" window (council_core.postprocess_maker does the work; the
+contract is docs/typhon_camera_plugins.md section 11.1).
+
+    Script            the user's .py (never changed: it is read, and
+                      copies are written), or "New from a description".
+    Sample recording  optional: a run's folder or an event file to test
+                      on; a simulated 5-frame run when empty.
+    Read              the script's contract. When it already follows it,
+                      no model is needed.
+    Convert           the Council's coder model (US-made models only)
+                      rewrites it; tested on the recording; at most three
+                      rounds, stopped when the same problem comes back.
+    Side by side      the original and the converted script (editable),
+                      and where each setting came from.
+    Test              the converted script run as Typhon runs it.
+    Make plugin       the plugin folder in <vault>/typhon_postprocess/,
+                      then python -m typhon_plugin_api.check on it.
+    Install           a copy into Typhon's plugins folder; an installed
+                      plugin of the same id is moved aside, never written
+                      over. Typhon asks for approval at its next start.
+
+Slow work runs on a thread; a timer reads what it left (nothing calls into
+Qt from another thread). Everything that touches the user is a callable on
+MakerActions, so the tests open no dialog.
+"""
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+from typing import Any, Callable, List, Optional
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
+                               QPlainTextEdit, QPushButton, QSplitter,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+                               QWidget, QCheckBox)
+
+from council_core import postprocess_maker as pm
+
+from .code_editor import mono_font
+
+POLL_MS = 150
+
+
+def _no_dialogs() -> bool:
+    return bool(os.environ.get("COUNCIL_NO_DIALOGS"))
+
+
+class MakerActions:
+    """What the window asks of the application and of the user."""
+
+    def __init__(self, vault_dir: Any, chat: Callable[..., str],
+                 open_folder: Optional[Callable[[Path], None]] = None,
+                 ask_file: Optional[Callable[[str, str], str]] = None,
+                 ask_folder: Optional[Callable[[str], str]] = None,
+                 confirm: Optional[Callable[[str, str], bool]] = None,
+                 plugins_folder: Optional[Callable[[], Path]] = None,
+                 check: Optional[Callable[[Path], Any]] = None) -> None:
+        self.vault_dir = Path(str(vault_dir))
+        self.chat = chat
+        self.open_folder = open_folder or (lambda _p: None)
+        self.ask_file = ask_file or self._ask_file
+        self.ask_folder = ask_folder or self._ask_folder
+        self.confirm = confirm or self._confirm
+        self.plugins_folder = plugins_folder or pm.plugins_folder
+        self.check = check or pm.check
+
+    @staticmethod
+    def _ask_file(title: str, start: str) -> str:
+        if _no_dialogs():
+            return ""
+        from PySide6.QtWidgets import QFileDialog
+        got, _ = QFileDialog.getOpenFileName(None, title, start)
+        return got
+
+    @staticmethod
+    def _ask_folder(start: str) -> str:
+        if _no_dialogs():
+            return ""
+        from PySide6.QtWidgets import QFileDialog
+        return QFileDialog.getExistingDirectory(None, "Sample recording",
+                                                start)
+
+    @staticmethod
+    def _confirm(title: str, text: str) -> bool:
+        if _no_dialogs():
+            return False
+        from PySide6.QtWidgets import QMessageBox
+        return QMessageBox.question(None, title, text) == \
+            QMessageBox.StandardButton.Yes
+
+
+class PluginMaker(QDialog):
+    """Typhon plugin from script…"""
+
+    def __init__(self, actions: MakerActions, script: str = "",
+                 parent: Any = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("postprocess_maker")
+        self.setWindowTitle("Typhon plugin from script")
+        self.resize(1100, 820)
+        self.actions = actions
+        self.original = ""
+        self.made: Optional[Path] = None
+        self.checked_ok = False
+        self._lines: List[str] = []
+        self._lock = threading.Lock()
+        self._job: Optional[threading.Thread] = None
+        self._done: Optional[Callable[[], None]] = None
+        self._stop = threading.Event()
+        col = QVBoxLayout(self)
+
+        intro = QLabel(
+            "Turns a Python script into a Typhon post-processing plugin: its "
+            "settings become a form in Typhon, it runs on a recording in a "
+            "process of its own, and can run after each recording. Your "
+            "script is never changed; copies are made.", self)
+        intro.setWordWrap(True)
+        col.addWidget(intro)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Script", self))
+        self.script_edit = QLineEdit(script, self)
+        self.script_edit.setObjectName("pm_script")
+        row.addWidget(self.script_edit, 1)
+        self.browse_btn = self._button(row, "Browse…", self.browse_script)
+        self.read_btn = self._button(row, "Read", self.read_script)
+        self.new_box = QCheckBox("New from a description", self)
+        self.new_box.setObjectName("pm_new")
+        self.new_box.toggled.connect(self._new_toggled)
+        row.addWidget(self.new_box)
+        col.addLayout(row)
+        self.description = QPlainTextEdit(self)
+        self.description.setObjectName("pm_description")
+        self.description.setPlaceholderText(
+            "What should the script do with a recording? For example: "
+            "\"the mean brightness of each picture as a CSV, and a plot of "
+            "it\".")
+        self.description.setMaximumHeight(80)
+        self.description.hide()
+        col.addWidget(self.description)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Sample recording", self))
+        self.sample_edit = QLineEdit(self)
+        self.sample_edit.setObjectName("pm_sample")
+        self.sample_edit.setPlaceholderText(
+            "optional: a run's folder or an event file (empty: a simulated "
+            "5-picture run)")
+        row.addWidget(self.sample_edit, 1)
+        self._button(row, "Folder…", self.browse_sample_folder)
+        self._button(row, "File…", self.browse_sample_file)
+        col.addLayout(row)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Plugin name", self))
+        self.name_edit = QLineEdit(self)
+        self.name_edit.setObjectName("pm_name")
+        row.addWidget(self.name_edit, 1)
+        col.addLayout(row)
+
+        self.status = QLabel("Pick a script and press Read.", self)
+        self.status.setObjectName("pm_status")
+        self.status.setWordWrap(True)
+        col.addWidget(self.status)
+
+        split = QSplitter(Qt.Orientation.Horizontal, self)
+        left = QWidget(split)
+        lc = QVBoxLayout(left)
+        lc.setContentsMargins(0, 0, 0, 0)
+        lc.addWidget(QLabel("Your script (unchanged)", left))
+        self.before = QPlainTextEdit(left)
+        self.before.setObjectName("pm_before")
+        self.before.setReadOnly(True)
+        self.before.setFont(mono_font())
+        self.before.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        lc.addWidget(self.before)
+        right = QWidget(split)
+        rc = QVBoxLayout(right)
+        rc.setContentsMargins(0, 0, 0, 0)
+        rc.addWidget(QLabel("As a Typhon post-processing script (you may "
+                            "edit it)", right))
+        self.after = QPlainTextEdit(right)
+        self.after.setObjectName("pm_after")
+        self.after.setFont(mono_font())
+        self.after.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.after.textChanged.connect(self._after_changed)
+        rc.addWidget(self.after)
+        split.addWidget(left)
+        split.addWidget(right)
+        col.addWidget(split, 3)
+
+        low = QSplitter(Qt.Orientation.Horizontal, self)
+        self.found = QTreeWidget(low)
+        self.found.setObjectName("pm_found")
+        self.found.setHeaderLabels(["Setting", "Kind", "Default",
+                                    "Came from"])
+        low.addWidget(self.found)
+        self.log = QPlainTextEdit(low)
+        self.log.setObjectName("pm_log")
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(4000)
+        low.addWidget(self.log)
+        col.addWidget(low, 2)
+
+        row = QHBoxLayout()
+        self.convert_btn = self._button(row, "Convert with the coder model",
+                                        self.convert)
+        self.test_btn = self._button(row, "Test", self.test)
+        self.make_btn = self._button(row, "Make plugin", self.make)
+        self.install_btn = self._button(row, "Install into Typhon",
+                                        self.install)
+        self.stop_btn = self._button(row, "Stop", self.stop)
+        row.addStretch(1)
+        self._button(row, "Close", self.close)
+        col.addLayout(row)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(POLL_MS)
+        self.timer.timeout.connect(self.poll)
+        self.timer.start()
+        self._enable()
+        if script:
+            self.read_script()
+
+    # -- small helpers --------------------------------------------------
+    def _button(self, row: QHBoxLayout, text: str,
+                slot: Callable[[], Any]) -> QPushButton:
+        button = QPushButton(text, self)
+        button.setObjectName("pm_" + "".join(
+            c for c in text.lower() if c.isalnum())[:20])
+        button.clicked.connect(lambda _=False: slot())
+        row.addWidget(button)
+        return button
+
+    def say(self, text: str) -> None:
+        """A line for the log, from any thread."""
+        with self._lock:
+            self._lines.append(str(text))
+
+    def busy(self) -> bool:
+        return self._job is not None and self._job.is_alive()
+
+    def _run(self, work: Callable[[], None],
+             done: Optional[Callable[[], None]] = None) -> None:
+        if self.busy():
+            self.status.setText("Wait for the step running now, or Stop it.")
+            return
+        self._stop.clear()
+
+        def body() -> None:
+            try:
+                work()
+            except Exception as exc:                      # noqa: BLE001
+                self.say(f"Failed: {type(exc).__name__}: {exc}")
+        self._done = done
+        self._job = threading.Thread(target=body, daemon=True,
+                                     name="postprocess-maker")
+        self._job.start()
+        self._enable()
+
+    def wait(self, seconds: float = 600.0) -> None:
+        """For tests: until the step running now has ended, then poll."""
+        if self._job is not None:
+            self._job.join(seconds)
+        self.poll()
+
+    def poll(self) -> None:
+        with self._lock:
+            lines, self._lines = self._lines, []
+        for line in lines:
+            self.log.appendPlainText(line)
+        if self._job is not None and not self._job.is_alive():
+            self._job = None
+            done, self._done = self._done, None
+            if done is not None:
+                done()
+            self._enable()
+
+    def _enable(self) -> None:
+        busy = self.busy()
+        text = self.after.toPlainText().strip()
+        ready = bool(text) and pm.read(text).ok
+        has_source = bool(self.original.strip()) or (
+            self.new_box.isChecked() and
+            bool(self.description.toPlainText().strip()))
+        for button in (self.browse_btn, self.read_btn):
+            button.setEnabled(not busy)
+        self.convert_btn.setEnabled(not busy and has_source)
+        self.test_btn.setEnabled(not busy and ready)
+        self.make_btn.setEnabled(not busy and ready)
+        self.install_btn.setEnabled(not busy and self.made is not None
+                                    and self.checked_ok)
+        self.stop_btn.setEnabled(busy)
+
+    def _after_changed(self) -> None:
+        self.made = None
+        self.checked_ok = False
+        self._show_settings()
+        self._enable()
+
+    def _new_toggled(self, on: bool) -> None:
+        self.description.setVisible(on)
+        if on:
+            self.original = ""
+            self.before.setPlainText("")
+            self.status.setText("Describe the script, then press Convert "
+                                "to have the coder model write it.")
+        self._enable()
+
+    # -- the script -----------------------------------------------------
+    def browse_script(self) -> None:
+        got = self.actions.ask_file("Python script",
+                                    self.script_edit.text())
+        if got:
+            self.script_edit.setText(got)
+            self.read_script()
+
+    def browse_sample_folder(self) -> None:
+        got = self.actions.ask_folder(self.sample_edit.text())
+        if got:
+            self.sample_edit.setText(got)
+
+    def browse_sample_file(self) -> None:
+        got = self.actions.ask_file("Sample recording",
+                                    self.sample_edit.text())
+        if got:
+            self.sample_edit.setText(got)
+
+    def read_script(self) -> bool:
+        path = Path(self.script_edit.text().strip())
+        try:
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError as exc:
+            self.status.setText(f"The script cannot be read: {exc}")
+            return False
+        self.new_box.setChecked(False)
+        self.original = text
+        self.before.setPlainText(text)
+        contract = pm.read(text, path.name)
+        if contract.ok:
+            self.after.setPlainText(text)
+            self.status.setText(
+                f"\"{contract.name}\" already follows the contract: no model "
+                f"is needed. Test it, then Make plugin.")
+        else:
+            self.after.setPlainText("")
+            self.status.setText(
+                "It does not follow the contract yet ("
+                + "; ".join(contract.problems[:3]) +
+                "). Press Convert to have the coder model rewrite a copy.")
+        if not self.name_edit.text().strip():
+            self.name_edit.setText(contract.name if contract.ok else
+                                   path.stem.replace("_", " ").capitalize())
+        self._show_settings()
+        self._enable()
+        return contract.ok
+
+    def _show_settings(self) -> None:
+        self.found.clear()
+        text = self.after.toPlainText()
+        if not text.strip():
+            return
+        contract = pm.read(text)
+        if not contract.ok:
+            item = QTreeWidgetItem(["(not yet)", "", "",
+                                    "; ".join(contract.problems)[:200]])
+            self.found.addTopLevelItem(item)
+            return
+        where = dict(pm.settings_found(self.original, contract)) \
+            if self.original else {}
+        for f in contract.fields:
+            default = ", ".join(f.choices) if f.kind == "choice" \
+                else str(f.default)
+            self.found.addTopLevelItem(QTreeWidgetItem(
+                [f.key, f.kind, default, where.get(f.key, "new")]))
+        for i in range(4):
+            self.found.resizeColumnToContents(i)
+
+    def _sample(self) -> Optional[str]:
+        text = self.sample_edit.text().strip()
+        return text or None
+
+    # -- convert --------------------------------------------------------
+    def convert(self) -> None:
+        source = self.original
+        description = self.description.toPlainText() \
+            if self.new_box.isChecked() else ""
+        sample = self._sample()
+        name = Path(self.script_edit.text()).name
+        box: dict = {}
+        self.status.setText("The coder model is working on it…")
+        tokens: List[str] = []
+
+        def on_token(token: str) -> None:
+            tokens.append(token)
+            if "\n" in token:
+                self.say("".join(tokens).rstrip("\n"))
+                tokens.clear()
+
+        def tester(code: str, contract: Any) -> str:
+            problem, printed = pm.try_script(code, contract,
+                                             recording=sample,
+                                             stop=self._stop)
+            self.say(printed or problem)
+            return problem
+
+        def work() -> None:
+            box["result"] = pm.convert(
+                source, self.actions.chat, name=name,
+                description=description, tester=tester, on_token=on_token,
+                should_stop=self._stop.is_set, say=self.say)
+            if tokens:
+                self.say("".join(tokens))
+
+        def done() -> None:
+            result = box.get("result")
+            if result is None:
+                self.status.setText("The conversion failed: see the log.")
+                return
+            if result.script:
+                self.after.setPlainText(result.script)
+                if result.contract is not None and result.contract.ok and \
+                        not self.name_edit.text().strip():
+                    self.name_edit.setText(result.contract.name)
+            for note in result.notes:
+                self.say(f"Model: {note}")
+            if result.ok:
+                how = (f"in {result.rounds} round(s)" if result.used_model
+                       else "with no model")
+                self.status.setText(
+                    f"Converted {how} and it ran. Check the two sides and "
+                    f"the settings found, then Make plugin.")
+            else:
+                self.status.setText(
+                    f"Not done after {result.rounds} round(s): "
+                    f"{result.problem.splitlines()[0] if result.problem else ''}"
+                    f" You can edit the right side and press Test.")
+        self._run(work, done)
+
+    # -- test -----------------------------------------------------------
+    def test(self) -> None:
+        code = self.after.toPlainText()
+        contract = pm.read(code)
+        sample = self._sample()
+        box: dict = {}
+        self.status.setText("Running it on "
+                            f"{sample or 'a simulated 5-picture run'}…")
+
+        def work() -> None:
+            box["answer"] = pm.try_script(code, contract, recording=sample,
+                                          stop=self._stop)
+
+        def done() -> None:
+            problem, printed = box.get("answer", ("failed", ""))
+            self.say(printed or problem)
+            self.status.setText(problem.splitlines()[0] if problem else
+                                "It ran. Make plugin when you are happy.")
+        self._run(work, done)
+
+    # -- make, check, install --------------------------------------------
+    def make(self) -> None:
+        code = self.after.toPlainText()
+        name = self.name_edit.text().strip()
+        try:
+            folder = pm.package(code, name, pm.vault_folder(
+                self.actions.vault_dir))
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Not made: {exc}")
+            return
+        self.made = folder
+        self.checked_ok = False
+        self.say(f"Made {folder}")
+        self.status.setText(f"Made {folder.name}. Checking it as Typhon "
+                            f"would (a minute or so)…")
+        box: dict = {}
+
+        def work() -> None:
+            box["check"] = self.actions.check(folder)
+
+        def done() -> None:
+            result = box.get("check")
+            if result is None:
+                self.status.setText("The check could not run: see the log.")
+                return
+            self.say(result.output)
+            self.checked_ok = bool(result.ok)
+            self.status.setText(
+                f"{folder.name} passed the check: Install into Typhon."
+                if result.ok else
+                f"{folder.name} did not pass the check: see the log. Fix the "
+                f"script on the right and Make plugin again.")
+            self.actions.open_folder(folder)
+        self._run(work, done)
+
+    def install(self) -> None:
+        if self.made is None:
+            return
+        try:
+            got = pm.install(self.made, self.actions.plugins_folder())
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Not installed: {exc}")
+            return
+        moved = (f" The plugin it replaces was moved to {got.replaced}."
+                 if got.replaced else "")
+        self.say(f"Installed {got.folder}")
+        self.status.setText(
+            f"Installed into {got.folder.parent}.{moved} In Typhon "
+            f"(plugins), open Plugins…, press Rescan, then Review and "
+            f"approve….")
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.say("Stopping…")
+
+    def closeEvent(self, event: Any) -> None:             # noqa: N802
+        self._stop.set()
+        super().closeEvent(event)

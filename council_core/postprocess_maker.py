@@ -1,0 +1,610 @@
+"""
+council_core.postprocess_maker — the Build tab's "Typhon plugin from
+script…": a user's Python script turned into a Typhon post-processing
+plugin (Andy, 11 December 2026: post-processing "should all be python
+scripts and they should be able to be used by the council to turn them into
+plugins for Typhon"; docs/typhon_camera_plugins.md section 11.1 is the
+contract, typhon_plugin_api.postprocess the kit).
+
+THE STEPS (each its own function, so the window and the tests drive them)
+  1. read(text)       the script's contract, read with ast. A script that
+                      already follows it needs NO model at all.
+  2. convert(...)     otherwise the Council's local coder model (US-made
+                      models only, as everywhere in the Council) rewrites it
+                      into the contract: hard-coded paths and constants,
+                      argparse options and Tk entry boxes become SETTINGS;
+                      the main work becomes process(); windows (plt.show,
+                      cv2.imshow, Tk) go, a shown plot becomes a saved PNG.
+                      Its reply is the whole file in one ```python block,
+                      or SEARCH / REPLACE edits (council_core.build_edits).
+                      The result is read again and, when given a tester,
+                      run; a problem goes back to the model with the error,
+                      at most MAX_ROUNDS times, and the same problem twice
+                      stops it (the Build tab's stop-when-stuck rule).
+     write_new(...)   the same for a description and no script.
+  3. settings_found   where each setting came from in the original ("line
+                      42: THRESH = 40"), for the side-by-side review.
+  4. try_script(...)  process() on a recording (the user's sample, or a
+                      simulated one) in a child process, as Typhon runs it.
+  5. package(...)     the plugin folder: plugin.json, a four-line plugin.py,
+                      script.py and tests/test_script.py. Never over an
+                      existing folder.
+  6. check(...)       python -m typhon_plugin_api.check on the folder, in a
+                      child process.
+  7. install(...)     a copy into Typhon's plugins folder; Typhon asks for
+                      approval at its next start. An installed plugin of
+                      the same id is moved aside first, never written over.
+
+The original script is never changed: it is read, and copies are written.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+from council_core import build_edits as be
+from typhon_plugin_api import postprocess as pp
+
+#: The Council checkout (for the check command's child process).
+COUNCIL = Path(__file__).resolve().parent.parent
+#: Model rounds at most: the first conversion and two fixes.
+MAX_ROUNDS = 3
+#: Where made plugins are kept in the vault before they are installed.
+VAULT_DIR = "typhon_postprocess"
+#: The id prefix of a plugin made here.
+ID_PREFIX = "user."
+#: The plugin API a made plugin needs (the post-processing kit's).
+API = "1.1"
+#: Where installed plugins that were replaced are moved to, beside the
+#: plugins folder.
+REPLACED_DIR = "plugins_replaced"
+
+Chat = Callable[..., str]
+
+# ======================================================================
+# What the model is told
+# ======================================================================
+CONTRACT = '''A Typhon post-processing script is ONE plain Python file that never
+imports Typhon or the Council. It has, at its top level:
+
+1. A module docstring. Its FIRST line is the plugin's name (a few words);
+   the rest says what it does.
+2. NEEDS = [...]: pip package names it imports ("numpy", "pillow",
+   "opencv-python|opencv-python-headless" for either). [] when none.
+3. INPUT = "frames" (a run's pictures), "events" (an event recording file:
+   .raw/.dat/.npz) or "any".
+4. SETTINGS = {...}: every value a user may change, written out as a dict
+   literal of plain values ONLY:
+     a whole number (40), a number (0.5), text ("mean"), True / False,
+     a list of choices (["otsu", "fixed"]: the first is the default),
+     or Path("...") for a file or folder the user picks.
+   Hard-coded paths and constants, argparse options and Tk/GUI input
+   boxes all become SETTINGS entries (lower_case_names). NO input paths
+   for the recording itself and NO output path: those are given.
+5. SETTINGS_HELP = {"name": "one-line tooltip", ...} (optional).
+6. def process(recording, output, settings, report=print):
+     recording  the recording: path-like (open(), Path(), os.fspath()
+                work), the run's folder (or for INPUT "events" the event
+                file). Typhon's also has .frames (this run's pictures, in
+                order, as Paths), .events, .end_record (a dict). Use
+                getattr(recording, "frames", None) and fall back to listing
+                the folder, so the script also runs on its own.
+     output     a NEW empty folder (a Path): write EVERY result file here,
+                and nowhere else.
+     settings   a dict with every SETTINGS key; a Path(...) setting
+                arrives as a pathlib.Path.
+     report     report("12/40 frames", 0.3) for progress (optional).
+   It returns a small JSON-able dict summary, or None.
+7. NO windows: no plt.show(), cv2.imshow/waitKey, Tk/Qt, input(). Save a
+   plot with plt.savefig(Path(output) / "plot.png") instead (and call
+   matplotlib.use("Agg") first). No sys.exit() inside process().
+8. Keep the original calculations exactly; only move them into this shape.
+9. Keep an  if __name__ == "__main__":  block that runs process(sys.argv[1],
+   sys.argv[2], <the defaults>) so it still runs on its own.'''
+
+EXAMPLE_BEFORE = '''import cv2, glob, sys
+import tkinter as tk
+from tkinter import filedialog
+
+THRESH = 40
+folder = filedialog.askdirectory()
+for f in sorted(glob.glob(folder + "/*.png")):
+    img = cv2.imread(f, 0)
+    area = (img > THRESH).sum()
+    print(f, area)
+    cv2.imshow("img", img); cv2.waitKey(1)
+'''
+
+EXAMPLE_AFTER = '''"""Bright area per picture.
+
+Counts the pixels above a threshold in every picture of a run.
+"""
+import csv
+import sys
+from pathlib import Path
+
+NEEDS = ["opencv-python|opencv-python-headless"]
+INPUT = "frames"
+SETTINGS = {"threshold": 40}
+SETTINGS_HELP = {"threshold": "Pixels above this level are counted"}
+
+
+def process(recording, output, settings, report=print):
+    import cv2
+    frames = getattr(recording, "frames", None)
+    if frames is None:
+        frames = sorted(Path(recording).glob("*.png"))
+    rows = []
+    for i, f in enumerate(frames):
+        img = cv2.imread(str(f), 0)
+        area = int((img > settings["threshold"]).sum())
+        rows.append((Path(f).name, area))
+        report(f"{i + 1}/{len(frames)}", (i + 1) / max(1, len(frames)))
+    with open(Path(output) / "area.csv", "w", newline="") as handle:
+        csv.writer(handle).writerows([("frame", "area")] + rows)
+    return {"pictures": len(rows)}
+
+
+if __name__ == "__main__":
+    process(sys.argv[1], sys.argv[2], {"threshold": 40})
+'''
+
+
+def system_prompt() -> str:
+    return ("You convert a user's Python script into a Typhon post-processing "
+            "script. Follow this contract exactly:\n\n" + CONTRACT +
+            "\n\nExample. Before:\n```python\n" + EXAMPLE_BEFORE +
+            "```\nAfter:\n```python\n" + EXAMPLE_AFTER + "```\n\n"
+            "Answer with the WHOLE converted file in ONE ```python block, "
+            "then at most three short lines saying what you changed. "
+            "Nothing else.")
+
+
+def convert_request(source: str, name: str = "") -> str:
+    hint = f" (file {name})" if name else ""
+    return (f"Convert this script{hint} into a Typhon post-processing script."
+            f"\n\n```python\n{source.rstrip()}\n```")
+
+
+def new_request(description: str) -> str:
+    return ("Write a NEW Typhon post-processing script that does this:\n\n"
+            f"{description.strip()}\n\nUse only numpy, Pillow, OpenCV, "
+            "scipy or matplotlib if a package is needed.")
+
+
+def fix_request(problems: str) -> str:
+    return ("That script is not right yet:\n\n" + problems.strip()[-3000:] +
+            "\n\nAnswer with the WHOLE corrected file in ONE ```python block.")
+
+
+# ======================================================================
+# Reading a reply
+# ======================================================================
+_FENCE = re.compile(r"```[ \t]*(?:python|py)?[ \t]*\n(.*?)```", re.S | re.I)
+
+
+def code_from_reply(reply: str, before: str = "") -> Tuple[str, str]:
+    """(the script in `reply`, '' or why none). The longest ```python
+    block that parses; else SEARCH / REPLACE edits applied to `before`."""
+    reply = reply or ""
+    blocks = [m.group(1) for m in _FENCE.finditer(reply)]
+    if "SEARCH" in reply and "REPLACE" in reply and before:
+        edits = be.parse_blocks(reply, "script.py")
+        if edits:
+            text = before
+            for block in edits:
+                edit = be.resolve(text, block)
+                if not edit.ok:
+                    return "", f"an edit could not be applied: {edit.error}"
+                text = text[:edit.start] + edit.new + text[edit.end:]
+            return text, ""
+    good = []
+    for code in blocks:
+        try:
+            ast.parse(code)
+        except SyntaxError:
+            continue
+        good.append(code)
+    if good:
+        return max(good, key=len).rstrip() + "\n", ""
+    if blocks:
+        return max(blocks, key=len), "the code in the reply is not valid Python"
+    return "", "the reply holds no ```python block"
+
+
+# ======================================================================
+# Converting
+# ======================================================================
+@dataclass
+class Conversion:
+    """What a conversion made: the script (or ''), its contract, the model
+    rounds used, each round's note, and whether it is done."""
+    original: str
+    script: str = ""
+    contract: Optional[pp.Contract] = None
+    rounds: int = 0
+    used_model: bool = False
+    notes: List[str] = field(default_factory=list)
+    problem: str = ""
+    test_output: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.script) and not self.problem and \
+            self.contract is not None and self.contract.ok
+
+
+def read(text: str, name: str = "script.py") -> pp.Contract:
+    """The script's contract (never imports it)."""
+    return pp.read_contract(text, name)
+
+
+Tester = Callable[[str, pp.Contract], str]
+
+
+def convert(source: str, chat: Chat, *, name: str = "",
+            description: str = "",
+            tester: Optional[Tester] = None,
+            on_token: Optional[Callable[[str], None]] = None,
+            should_stop: Optional[Callable[[], bool]] = None,
+            say: Optional[Callable[[str], None]] = None,
+            max_rounds: int = MAX_ROUNDS) -> Conversion:
+    """Turn `source` into a contract script (or, with `description` and no
+    source, write one). No model when it already follows the contract.
+    `tester(script, contract)` returns '' when the script ran, else the
+    error to send back. Never raises for the model's faults."""
+    say = say or (lambda _t: None)
+    result = Conversion(original=source)
+    if source.strip():
+        first = read(source, name or "script.py")
+        if first.ok:
+            result.script, result.contract = source, first
+            result.notes.append("It already follows the contract: no model "
+                                "was needed.")
+            if tester is not None:
+                problem = tester(source, first)
+                result.test_output = problem
+                if problem:
+                    result.problem = problem
+            return result
+    elif not description.strip():
+        result.problem = "give a script or a description"
+        return result
+    messages: List[Dict[str, str]] = [
+        {"role": "system", "content": system_prompt()},
+        {"role": "user", "content": convert_request(source, name)
+         if source.strip() else new_request(description)}]
+    last_problem = ""
+    current = source
+    while result.rounds < max_rounds:
+        if should_stop is not None and should_stop():
+            result.problem = "stopped"
+            return result
+        result.rounds += 1
+        result.used_model = True
+        say(f"Asking the coder model (round {result.rounds} of "
+            f"{max_rounds})…")
+        try:
+            reply = chat(messages, on_token=on_token, should_stop=should_stop)
+        except Exception as exc:                          # noqa: BLE001
+            result.problem = f"the model could not be asked: {exc}"
+            return result
+        code, why = code_from_reply(str(reply or ""), current)
+        problem = why
+        contract = None
+        if code:
+            contract = read(code)
+            current = code
+            result.script, result.contract = code, contract
+            if not problem and not contract.ok:
+                problem = "It does not follow the contract:\n- " + \
+                    "\n- ".join(contract.problems)
+            if not problem and tester is not None:
+                say("Testing it on a recording…")
+                problem = tester(code, contract)
+                result.test_output = problem
+        note = _FENCE.sub("", be.prose(str(reply or ""))).strip()
+        if note:
+            result.notes.append(note[:600])
+        if not problem:
+            result.problem = ""
+            return result
+        if _gist(problem) == _gist(last_problem):
+            result.problem = ("The same problem came back, so the model was "
+                              "stopped:\n" + problem)
+            return result
+        last_problem = problem
+        result.problem = problem
+        messages.append({"role": "assistant", "content": str(reply or "")})
+        messages.append({"role": "user", "content": fix_request(problem)})
+    return result
+
+
+def _gist(problem: str) -> str:
+    """A problem without its temporary paths, to tell when one repeats."""
+    first = (problem or "").strip().splitlines()[:1]
+    return re.sub(r"\S*(?:pp_make|tmp|temp)\S*", "<tmp>",
+                  first[0] if first else "", flags=re.I)
+
+
+# ======================================================================
+# Where each setting came from
+# ======================================================================
+def _literal_text(field_: pp.Field) -> List[str]:
+    value = field_.default
+    if field_.kind == "choice":
+        return [repr(c) for c in field_.choices] + [
+            f'"{c}"' for c in field_.choices]
+    if field_.kind in ("text", "path"):
+        return [repr(str(value)), f'"{value}"'] if value else []
+    if field_.kind == "bool":
+        return [str(value)]
+    return [repr(value), str(value)]
+
+
+def settings_found(original: str, contract: pp.Contract) -> List[Tuple[str, str]]:
+    """(setting, where it came from in `original`) for each setting: the
+    line that assigned its default ("line 12: THRESH = 40"), an argparse
+    option of its name, or "new"."""
+    lines = original.splitlines()
+    out: List[Tuple[str, str]] = []
+    for f in contract.fields:
+        where = ""
+        bare = f.key.lower().replace("_", "")
+        for i, line in enumerate(lines, 1):
+            text = line.strip()
+            if not text or text.startswith("#"):
+                continue
+            low = text.lower().replace("_", "").replace("-", "")
+            if "addargument" in low and bare in low:
+                where = f"line {i}: {text[:80]}"
+                break
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", text)
+            if m and any(lit and m.group(2).strip().rstrip(",") == lit
+                         for lit in _literal_text(f)):
+                where = f"line {i}: {text[:80]}"
+                break
+        if not where:
+            for i, line in enumerate(lines, 1):
+                low = line.lower().replace("_", "")
+                if bare and bare in low and "=" in line:
+                    where = f"line {i}: {line.strip()[:80]}"
+                    break
+        out.append((f.key, where or "new"))
+    return out
+
+
+# ======================================================================
+# Testing, packaging, checking, installing
+# ======================================================================
+def try_script(script: str, contract: pp.Contract, *,
+         recording: Optional[Any] = None, python: str = "",
+         timeout_s: float = 300.0,
+         stop: Optional[Any] = None) -> Tuple[str, str]:
+    """Run `script` as Typhon would, in a child process, on `recording`
+    (the user's sample) or on a 5-frame simulated recording (INPUT
+    "events" needs a recording). ('' or the error, what it printed).
+    Nothing is written beside the user's recording: its output goes into
+    a temporary folder."""
+    if recording is None and contract.input == "events":
+        return "", "(not run: an events script needs a sample recording)"
+    with tempfile.TemporaryDirectory(prefix="pp_make_") as tmp:
+        base = Path(tmp)
+        if recording is None:
+            rec_path = pp.make_sample(base / "sample", frames=5)
+            run = "sample_run"
+        else:
+            rec_path = Path(str(recording))
+            run = pp.Recording(rec_path).run
+        out = base / "output"
+        out.mkdir()
+        job = pp.Job(rec_path, run, out, contract.defaults(),
+                     python or pp.default_python(), "test")
+        if stop is not None:
+            job.stop = stop               # the caller's Stop ends it too
+        import threading
+        timer = threading.Timer(timeout_s, job.stop.set)
+        timer.start()
+        try:
+            pp.run_job(job, script.encode("utf-8"), contract, base / "work")
+        finally:
+            timer.cancel()
+        printed = "\n".join(list(job.lines)[-60:])
+        made = sorted(p.name for p in out.iterdir()
+                      if p.name != pp.RESULT_NAME)
+        if job.ok:
+            return "", (printed + f"\nWrote: {', '.join(made) or 'nothing'}"
+                        f"\nReturned: {json.dumps(job.result)}").strip()
+        why = job.error
+        if job.state == "stopped" and not job.error.startswith("stopped"):
+            why = f"stopped after {timeout_s:.0f} s"
+        return (f"Running it failed: {why}\n{printed}".strip(),
+                printed)
+
+
+def ids_for(name: str) -> Tuple[str, str, str]:
+    """(plugin id, short name, output name) for a plugin called `name`."""
+    words = re.findall(r"[a-z0-9]+", name.lower()) or ["script"]
+    if words[0][0].isdigit():
+        words.insert(0, "pp")
+    pid = ID_PREFIX + ".".join(w if w[0].isalpha() else "n" + w
+                               for w in words[:4])
+    short = "".join(words)[:12]
+    if len(short) < 2:
+        short = (short + "pp")[:12]
+    return pid, short, "_".join(words)[:40]
+
+
+TEST_FILE = '''"""{name}: its own tests, made by the Council's "Typhon plugin from
+script…". Run by `python -m typhon_plugin_api.check <this folder>` or
+pytest, with a Council checkout on PYTHONPATH."""
+from pathlib import Path
+
+import pytest
+
+from typhon_plugin_api import postprocess as pp
+
+SCRIPT = Path(__file__).resolve().parents[1] / "script.py"
+
+
+def test_the_script_follows_the_contract():
+    assert pp.read_contract_file(SCRIPT).problems == ()
+
+
+def test_it_runs_on_a_simulated_recording(tmp_path):
+    contract = pp.read_contract_file(SCRIPT)
+    if contract.input == "events":
+        pytest.skip("an events script: no simulated event recording")
+    missing, said = pp.check_needs(pp.default_python(), contract.needs)
+    if missing:
+        pytest.skip(f"not installed: {{', '.join(missing)}} ({{said}})")
+    rec = pp.make_sample(tmp_path / "runs", frames=4)
+    assert pp.main(["run", str(SCRIPT), str(rec)]) == 0
+'''
+
+
+def package(script: str, name: str, dest_parent: Any, *,
+            description: str = "", author: str = "") -> Path:
+    """The plugin folder for `script` under `dest_parent`: a new folder
+    (never over one there), with plugin.json, plugin.py, script.py and
+    tests/test_script.py. Its path."""
+    contract = read(script)
+    if not contract.ok:
+        raise ValueError("the script does not follow the contract: " +
+                         "; ".join(contract.problems))
+    pid, short, output = ids_for(name or contract.name)
+    parent = Path(str(dest_parent))
+    parent.mkdir(parents=True, exist_ok=True)
+    stem = output or "postprocess"
+    folder = parent / stem
+    n = 2
+    while folder.exists():
+        folder = parent / f"{stem}_{n}"
+        n += 1
+    folder.mkdir()
+    manifest = {
+        "schema": 1, "id": pid, "short": short,
+        "name": (name or contract.name)[:80],
+        "version": "1.0.0", "api": API, "kind": "feature", "scope": "rig",
+        "entry": "plugin:Plugin",
+        "author": author or "Made with the Council",
+        "description": (description or contract.description or
+                        contract.name)[:400],
+        "licence": "Private",
+        "contributes": ["panel", "run_hooks"],
+        "network": "none",
+    }
+    (folder / "plugin.json").write_text(json.dumps(manifest, indent=2) + "\n",
+                                        encoding="utf-8")
+    (folder / "plugin.py").write_text(
+        f'"""{manifest["name"]}: a post-processing plugin made from '
+        f'script.py\n(docs/typhon_camera_plugins.md section 11.1)."""\n'
+        "from typhon_plugin_api.postprocess import ScriptPlugin\n\n\n"
+        "class Plugin(ScriptPlugin):\n"
+        '    SCRIPT = "script.py"\n'
+        f"    OUTPUT = {output!r}\n", encoding="utf-8")
+    (folder / "script.py").write_text(script, encoding="utf-8")
+    (folder / "tests").mkdir()
+    (folder / "tests" / "test_script.py").write_text(
+        TEST_FILE.format(name=manifest["name"]), encoding="utf-8")
+    return folder
+
+
+@dataclass
+class CheckResult:
+    ok: bool
+    output: str
+
+
+def check(folder: Any, timeout_s: float = 900.0,
+          python: str = "") -> CheckResult:
+    """python -m typhon_plugin_api.check <folder>, in a child process."""
+    from council_core import child_proc
+
+    env = child_proc.child_env({
+        "PYTHONPATH": str(COUNCIL), "PYTHONDONTWRITEBYTECODE": "1",
+        "QT_QPA_PLATFORM": "offscreen", "COUNCIL_NO_DIALOGS": "1"})
+    done = child_proc.run([python or sys.executable, "-B", "-m",
+                           "typhon_plugin_api.check", str(folder)],
+                          cwd=str(COUNCIL), env=env, timeout=timeout_s,
+                          retries=0)
+    text = (done.stdout or "") + (("\n" + done.stderr.strip()[-2000:])
+                                  if done.returncode and done.stderr else "")
+    _drop_bytecode(Path(str(folder)))
+    return CheckResult(done.returncode == 0 and not done.timed_out,
+                       text.strip() or (done.error or "no output"))
+
+
+def _drop_bytecode(folder: Path) -> None:
+    """Typhon refuses a folder with compiled code: a test run's
+    __pycache__ goes (it is ours, made by that run)."""
+    for cache in folder.rglob("__pycache__"):
+        shutil.rmtree(cache, ignore_errors=True)
+
+
+def plugins_folder() -> Path:
+    """Typhon's plugins folder (the plugin home's plugins/)."""
+    from council_core import plugin_lists as pl
+    return pl.plugins_folder(pl.resolve_home().path)
+
+
+def _manifest_id(folder: Path) -> str:
+    try:
+        return str(json.loads((folder / "plugin.json").read_text(
+            encoding="utf-8")).get("id", ""))
+    except (OSError, ValueError):
+        return ""
+
+
+@dataclass
+class Installed:
+    folder: Path
+    replaced: Optional[Path] = None
+
+
+def install(folder: Any, target: Optional[Any] = None) -> Installed:
+    """Copy the plugin folder into Typhon's plugins folder. An installed
+    folder with the same id (or the same name) is MOVED to
+    <plugin home>/plugins_replaced/<name>_<time> first, never written
+    over. Typhon asks for approval at its next start (or Rescan)."""
+    source = Path(str(folder))
+    pid = _manifest_id(source)
+    if not pid:
+        raise ValueError(f"{source} holds no plugin.json with an id")
+    plugins = Path(str(target)) if target else plugins_folder()
+    plugins.mkdir(parents=True, exist_ok=True)
+    _drop_bytecode(source)
+    dest = plugins / source.name
+    replaced: Optional[Path] = None
+    clash = [p for p in plugins.iterdir() if p.is_dir() and (
+        p.name == source.name or _manifest_id(p) == pid)]
+    if clash:
+        aside = plugins.parent / REPLACED_DIR
+        aside.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        for old in clash:
+            where = aside / f"{old.name}_{stamp}"
+            n = 2
+            while where.exists():
+                where = aside / f"{old.name}_{stamp}_{n}"
+                n += 1
+            shutil.move(str(old), str(where))
+            replaced = where
+    shutil.copytree(source, dest,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    return Installed(dest, replaced)
+
+
+def vault_folder(vault_dir: Any) -> Path:
+    """Where made plugins are kept in the vault before they are
+    installed."""
+    return Path(str(vault_dir)) / VAULT_DIR
