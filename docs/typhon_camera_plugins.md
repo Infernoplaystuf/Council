@@ -161,6 +161,19 @@ wrapping `settings_provider()` and `set_roi()` on the one device object
 that `open()` returned, never on the class, and only writes down what
 happened. A plugin of yours can do the same for its own cameras.
 
+The same plugin also draws an optional **density** live picture
+(`typhon_plugins/prophesee/view.py`, 10 December 2026). It wraps `read()`
+and the device's own `_poll()` on that device, remembers the window's
+events, and hands back the same frame with `image` redrawn, using
+`dataclasses.replace`, when Density is on. The frame's `meta` is left as it
+was. A camera plugin's code may not import Qt (the camera contract
+checks this), so the switch is in a small feature plugin of its own,
+**EVK4 view** (`typhon_plugins/evk_view/`). It sets the state that
+`view.py` shares between the two built-ins (`view.STATE`). Its standalone
+check, `python -m typhon_plugins.prophesee.evk_check`, changes each setting
+in turn and measures the event rate before and after. It is a pattern for
+proving that a camera's settings reach the hardware.
+
 **Threads and time limits.** `activate`, `deactivate` and `discover` run on
 the UI thread, so keep them quick (`discover` may take a second or two).
 `record_fields` runs at Start, and Typhon stops waiting for it after 2 s.
@@ -493,6 +506,11 @@ The same folder, manifest, review and approval apply to:
   pick also shows numpy arrays used with no `import numpy` (their own
   methods: `astype`, `copy`, `max`, `tobytes`, comparisons and `+=`), and
   PNG and TIFF written with `zlib` and `struct`.
+  The built-in EVK4 view (`typhon_plugins/evk_view/`) is a panel that
+  sets state another built-in reads: `typhon_plugins/prophesee/view.py`'s
+  `STATE`, imported as `from ..prophesee import view`. Built-in plugins may
+  share modules like this (Buffer and pick uses Triggering's gate wraps the
+  same way). A plugin from someone else may not, and uses the API instead.
   The PLC trigger is a second wrapper (section 10 of its guide: exposure
   from the PLC, per camera). Wrappers chain in their owners' order, so
   Buffer and pick and the PLC can both watch the same run. Its "start /

@@ -100,6 +100,9 @@ _REEXPORTS: Dict[str, Tuple[str, str]] = {
     # November 2026): numpy and OpenCV, which a plugin's folder may not
     # import; event_analysis() below hands the plugin the whole module
     "event_analysis_missing": ("council_core.event_analysis", "missing"),
+    # the EVK4 live view's density picture (council_core/event_density.py,
+    # 10 December 2026): numpy, which a plugin's folder may not import
+    "event_density": ("council_core.event_density", "density"),
 }
 
 __all__ = sorted([*_REEXPORTS, "classifier_library", "classifier_picker",

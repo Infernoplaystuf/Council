@@ -277,7 +277,10 @@ same list.
   every setting at Start and Stop, each change with old / new and the PC,
   run and .raw clocks; the Prophesee camera plugin's run hooks, the device's
   own methods wrapped, no core change) and the event analysis's
-  `<name>_settings.json`: `docs/handoff/typhon_evk_settings_log_2026-12-09.md`.
+  `<name>_settings.json`; and (2026-12-10) the EVK4 density live view, its
+  optional "EVK4 view" plugin (`typhon_plugins/evk_view/`) and the settings
+  check `check_evk.bat` / `python -m typhon_plugins.prophesee.evk_check`:
+  `docs/handoff/typhon_evk_settings_log_2026-12-09.md`.
 - The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
   of a triggered run kept in memory, and the ones around each serial
   message saved, with a max frame and a 32-bit sum frame; the serial port
