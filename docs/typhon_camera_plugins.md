@@ -478,6 +478,16 @@ The same folder, manifest, review and approval apply to:
   on the local network only) or Modbus RTU on a serial port (pyserial,
   optional), plus a panel and run hooks. A source plugin
   may offer no source at times: it offers its source only in network mode.
+  Since 11 December 2026 it works for any setup, not only parts on a belt:
+  its source fires on a count going up, a bit turning on or off (Modbus
+  coils and discrete inputs, functions 1 and 2, or one bit of a register),
+  a register changing or crossing a value, or a timer while a bit is on,
+  with a delay of none, a time, a distance at a speed (mm, inches or
+  degrees at rpm) or encoder counts (`timing.EventWatch`,
+  `timing.base_wait_s`). It shows how a plugin grows without breaking
+  saved projects: every new setting has a default that gives the old
+  behaviour, and its run-end block keeps its old key (`bottles`) beside the
+  new one (`events`).
   Its fan-blade strobe lock (section 9 of that guide) shows a run hook that
   follows the run's frames CSV as pictures are saved, streams a run file
   of its own (`create_file`, `"files": ["_blade_phase.csv"]`), keeps a

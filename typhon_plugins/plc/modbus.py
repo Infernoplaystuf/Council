@@ -16,10 +16,14 @@ Modbus/TCP Server"):
 
   MHR1 .. MHR2048   holding registers  40001 ..   function 3 read, 6/16 write
   MIR1 .. MIR2048   input registers    30001 ..   function 4 read
-  (MC coils and MI discrete inputs are not needed here.)
+  MC1  .. MC2048    coils              00001 ..   function 1 read
+  MI1  .. MI2048    discrete inputs    10001 ..   function 2 read
 
-`parse_address` takes either spelling ("MHR1", "40001", "MIR5", "30005")
-and gives (table, offset): offset 0 is MHR1 / 40001.
+`parse_address` takes either spelling ("MHR1", "40001", "MIR5", "30005",
+"MC1", "00001", "MI3", "10003") and gives (table, offset): offset 0 is
+MHR1 / 40001. One bit of a register is "MHR8:3" (or "MHR8.3", bit 0 the
+lowest): the general trigger's "a bit turns on" (Andy, 11 December 2026)
+reads a coil, a discrete input or such a bit.
 """
 from __future__ import annotations
 
@@ -32,6 +36,9 @@ from typing import Any, List, Optional, Sequence
 
 HOLDING = "holding"
 INPUT = "input"
+COIL = "coil"
+DISCRETE = "discrete"
+BIT_TABLES = (COIL, DISCRETE)
 DEFAULT_PORT = 502
 #: Seconds a request may take before the PLC counts as not answering.
 DEFAULT_TIMEOUT_S = 0.5
@@ -55,16 +62,25 @@ class ModbusError(Exception):
 
 @dataclass(frozen=True)
 class Address:
-    table: str          # HOLDING or INPUT
+    table: str          # HOLDING, INPUT, COIL or DISCRETE
     offset: int         # 0-based register number in that table
     text: str           # as the user wrote it, tidied
+    #: one bit of a register (0..15), or None for the whole register
+    bit: Optional[int] = None
 
     @property
     def writable(self) -> bool:
-        return self.table == HOLDING
+        return self.table == HOLDING and self.bit is None
+
+    @property
+    def is_bit(self) -> bool:
+        """A coil, a discrete input or one bit of a register: 0 or 1."""
+        return self.table in BIT_TABLES or self.bit is not None
 
 
-_DOMORE = re.compile(r"^(MHR|MIR)\s*(\d+)$", re.IGNORECASE)
+_DOMORE = re.compile(r"^(MHR|MIR|MC|MI)\s*(\d+)$", re.IGNORECASE)
+_BIT = re.compile(r"^(.+?)\s*[:.]\s*(\d+)$")
+_TABLES = {"MHR": HOLDING, "MIR": INPUT, "MC": COIL, "MI": DISCRETE}
 
 
 def parse_address(text: str) -> Address:
@@ -74,24 +90,41 @@ def parse_address(text: str) -> Address:
     raw = " ".join(str(text or "").split()).upper()
     if not raw:
         raise ValueError("no register given")
+    m = _BIT.match(raw)
+    if m:
+        word = _parse_word(m.group(1), text)
+        bit = int(m.group(2))
+        if word.table in BIT_TABLES:
+            raise ValueError(f"{raw}: {word.text} is already one bit")
+        if not 0 <= bit <= 15:
+            raise ValueError(f"{raw}: a register's bits are 0 to 15")
+        return Address(word.table, word.offset, f"{word.text}:{bit}", bit)
+    return _parse_word(raw, text)
+
+
+def _parse_word(raw: str, text: str) -> Address:
+    raw = raw.strip()
     m = _DOMORE.match(raw)
     if m:
         number = int(m.group(2))
         if number < 1:
             raise ValueError(f"{raw}: Do-More numbers start at 1")
-        table = HOLDING if m.group(1) == "MHR" else INPUT
-        return Address(table, number - 1, f"{m.group(1)}{number}")
+        name = m.group(1).upper()
+        return Address(_TABLES[name], number - 1, f"{name}{number}")
     if raw.isdigit():
         number = int(raw)
-        for base, table in ((400001, HOLDING), (300001, INPUT)):
+        for base, table in ((400001, HOLDING), (300001, INPUT),
+                            (100001, DISCRETE), (1, COIL)):
             if len(raw) == 6 and base <= number <= base + 65535:
                 return Address(table, number - base, raw)
-        for base, table in ((40001, HOLDING), (30001, INPUT)):
+        for base, table in ((40001, HOLDING), (30001, INPUT),
+                            (10001, DISCRETE), (1, COIL)):
             if len(raw) == 5 and base <= number <= base + 9998:
                 return Address(table, number - base, raw)
     raise ValueError(f"{text!r} is not a register: write MHR1 (or 40001) "
                      f"for a holding register, MIR1 (or 30001) for an "
-                     f"input register")
+                     f"input register, MC1 (00001) for a coil, MI1 (10001) "
+                     f"for a discrete input, or MHR8:3 for one bit")
 
 
 class ModbusClient:
@@ -190,6 +223,9 @@ class ModbusClient:
         count = int(count)
         if not 1 <= count <= MAX_READ:
             raise ValueError(f"read 1..{MAX_READ} registers, not {count}")
+        if address.table in BIT_TABLES:
+            raise ValueError(f"{address.text} is a bit: read it with "
+                             f"read_value")
         function = 3 if address.table == HOLDING else 4
         data = self.request(function, struct.pack(">HH", address.offset,
                                                   count))
@@ -199,6 +235,24 @@ class ModbusClient:
 
     def read_one(self, address: Address) -> int:
         return self.read(address, 1)[0]
+
+    def read_bit(self, address: Address) -> int:
+        """One coil (function 1) or discrete input (function 2): 0 or 1."""
+        function = 1 if address.table == COIL else 2
+        data = self.request(function, struct.pack(">HH", address.offset, 1))
+        if len(data) < 2 or data[0] < 1:
+            raise ModbusError("the PLC sent a short reply")
+        return data[1] & 1
+
+    def read_value(self, address: Address) -> int:
+        """What any address holds: a coil or discrete input (0 or 1), one
+        bit of a register (0 or 1), or the whole register (0..65535)."""
+        if address.table in BIT_TABLES:
+            return self.read_bit(address)
+        value = self.read_one(address)
+        if address.bit is not None:
+            return (value >> address.bit) & 1
+        return value
 
     def write(self, address: Address, values: Sequence[int]) -> None:
         """Write holding registers from `address` on (each 0..65535)."""
@@ -287,7 +341,7 @@ class ModbusRtuClient(ModbusClient):
                 code = head[1]
                 if code & 0x80:
                     rest = self._read(3)
-                elif code in (3, 4):
+                elif code in (1, 2, 3, 4):
                     count = self._read(1)
                     rest = count + self._read(count[0] + 2)
                 elif code in (6, 16):

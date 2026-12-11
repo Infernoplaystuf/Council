@@ -73,7 +73,7 @@ def test_do_more_and_modbus_addresses(text, table, offset):
     assert (a.table, a.offset) == (table, offset)
 
 
-@pytest.mark.parametrize("text", ["", "MHR0", "X1", "12", "50001", "MC1"])
+@pytest.mark.parametrize("text", ["", "MHR0", "X1", "12", "50001", "MC0"])
 def test_a_wrong_address_is_refused_in_words(text):
     with pytest.raises(ValueError):
         parse_address(text)
@@ -442,7 +442,7 @@ def test_the_gui_fires_the_camera_through_the_plc(plugin_project, link):
         assert plugin.sim.holding[3] == 1, "and counted the press"
         assert plugin.presses == 1
         plugin.update_settings({"fire_register": "MHR1"})
-        assert "already the bottle count" in plugin.fire_via_plc()
+        assert "already the part count" in plugin.fire_via_plc()
         plugin.update_settings({"fire_register": "MIR3"})
         assert "input register" in plugin.fire_via_plc()
         assert plugin.presses == 1
