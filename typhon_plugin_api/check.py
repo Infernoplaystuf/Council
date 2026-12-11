@@ -30,6 +30,10 @@ What it checks:
     connected the open checks are skipped and said so;
   * a FEATURE plugin: with the simulated camera, Typhon records 3 frames
     with it switched on and nothing goes wrong;
+  * a POST-PROCESSING plugin (typhon_plugin_api.postprocess.ScriptPlugin):
+    its script follows the contract, runs in a child process on a 5-frame
+    simulated recording writing only into its own output folder, and runs
+    after a 3-frame recording with "Run after each recording" on;
   * its own tests/, when the folder has them.
 
 Exit status 0 when nothing failed, 1 otherwise.
@@ -269,6 +273,104 @@ def feature_checks(report: Report, fake: Any, m: Any) -> None:
             f"it was switched off: {fake.faults[m.id].reason}"
         return ""
     report.check("a 3-frame recording with it on (simulated camera)", record)
+    from typhon_plugin_api import postprocess as pp
+
+    plugin = fake.instance(m.id)
+    if isinstance(plugin, pp.ScriptPlugin):
+        postprocess_checks(report, fake, m, plugin)
+
+
+# ======================================================================
+# A post-processing plugin (a script; typhon_plugin_api.postprocess)
+# ======================================================================
+#: How long one run of the script may take in the check.
+POSTPROCESS_SECONDS = 120.0
+
+
+def _listing(folder: Path, skip: Path) -> dict:
+    """{relative path: (size, mtime)} of every file under `folder` but
+    those under `skip`."""
+    out = {}
+    for path in folder.rglob("*"):
+        if path.is_file() and skip not in path.parents:
+            stat = path.stat()
+            out[path.relative_to(folder).as_posix()] = (stat.st_size,
+                                                        stat.st_mtime_ns)
+    return out
+
+
+def postprocess_checks(report: Report, fake: Any, m: Any,
+                       plugin: Any) -> None:
+    from typhon_plugin_api import postprocess as pp
+
+    def contract() -> str:
+        c = plugin.contract
+        assert c.ok, "; ".join(c.problems)
+        assert "run_hooks" in m.contributes and "panel" in m.contributes, \
+            "a post-processing plugin contributes \"panel\" and " \
+            "\"run_hooks\" (its window and Run after each recording)"
+        return (f"{c.name}: {len(c.fields)} setting(s), input "
+                f"{c.input}, needs {', '.join(c.needs) or 'nothing'}")
+    if report.check("its script follows the post-processing contract",
+                    contract) is None:
+        return
+    missing, said = pp.check_needs(plugin.python(), plugin.contract.needs)
+    if missing:
+        report.add(SKIP, "its script on a simulated recording",
+                   f"{', '.join(missing)} not installed in "
+                   f"{plugin.python()} ({said})")
+        return
+
+    def on_sample() -> str:
+        if plugin.contract.input == "events":
+            raise _Skip("its INPUT is events: the check has no simulated "
+                        "event recording; its own tests/ should run it")
+        base = Path(tempfile.mkdtemp(prefix="pp_check_"))
+        try:
+            rec = pp.make_sample(base / "runs", frames=5)
+            job, why = plugin.queue(rec, "sample_run",
+                                    python=plugin.python(), why="check")
+            assert job is not None, why
+            assert job.done.wait(POSTPROCESS_SECONDS), \
+                f"it did not finish within {POSTPROCESS_SECONDS:.0f} s"
+            assert job.ok, f"{job.summary()}\n" + "\n".join(
+                list(job.lines)[-20:])
+            before = _listing(base, job.output)
+            assert (job.output / pp.RESULT_NAME).is_file(), \
+                "no result.json in its output folder"
+            sample = {f"runs/sample_run_frame_{i:06d}.png" for i in range(5)}
+            assert sample <= set(before), "it removed the recording's files"
+            extra = [p for p in before if not p.startswith(
+                "runs/sample_run_")]
+            assert not extra, (f"it wrote outside its output folder: "
+                               f"{', '.join(extra[:5])}")
+            made = sorted(p.name for p in job.output.iterdir())
+            return f"{job.summary()}; wrote {', '.join(made)}"
+        finally:
+            import shutil
+            shutil.rmtree(base, ignore_errors=True)
+    report.check("its script on a 5-frame simulated recording (a child "
+                 "process)", on_sample)
+
+    def after_run() -> str:
+        if plugin.contract.input == "events":
+            raise _Skip("its INPUT is events")
+        plugin.remember(after_run=True)
+        try:
+            run = fake.capture(frames=3)
+            assert run.problems() == [], "; ".join(run.problems())
+            block = run.end.get("plugins", {}).get(m.id) or {}
+            queued = block.get("queued") or []
+            assert queued, f"nothing was queued after the run: {block}"
+            job = plugin.jobs[-1]
+            assert job.done.wait(POSTPROCESS_SECONDS), \
+                f"it did not finish within {POSTPROCESS_SECONDS:.0f} s"
+            assert job.ok, job.summary()
+            return f"{job.output.name}: {job.summary()}"
+        finally:
+            plugin.remember(after_run=False)
+    report.check("Run after each recording (a 3-frame simulated run)",
+                 after_run)
 
 
 # ======================================================================

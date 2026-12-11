@@ -21,6 +21,12 @@ time, with Undo turn, the grouped review and Merge.
     Agent mode     the chat plans a change, the user approves it, and an
                    agent makes it on a branch of its own (council_qt.
                    widgets.build_agent); Review and merge brings it here.
+    Typhon plugin from script…  a Python script (the open .py file, or
+                   one picked) made into a Typhon post-processing plugin:
+                   read, converted by the coder model when needed, tested,
+                   packaged, checked and installed (council_core.
+                   postprocess_maker, council_qt.widgets.postprocess_maker;
+                   docs/typhon_camera_plugins.md 11.1).
     Snapshot to vault   a copy of the open file in the vault (the Librarian),
                    reported in the Council transcript.
     New physics model…  a physics model folder (council_core.physics_project):
@@ -365,6 +371,13 @@ class BuildTab(ViewHelpers, QWidget):
             "A physics model from a goal or a worked example (PVC pipe organ, radio "
             "antenna, eddy currents, water erosion), built from Council's tested physics "
             "blocks and informed by data you connect: a folder, a Ledger or Connections.")
+        self.typhon_btn = self._button(row, "Typhon plugin from script…",
+                                       self.on_typhon_plugin)
+        self.typhon_btn.setToolTip(
+            "Turn a Python script into a Typhon post-processing plugin: its "
+            "settings become a form in Typhon and it runs on recordings "
+            "(the coder model converts it when needed; your script is never "
+            "changed).")
         row.addStretch(1)
         outer.addLayout(row)
 
@@ -496,6 +509,23 @@ class BuildTab(ViewHelpers, QWidget):
         self.say(f"Made {dest.name}. The Physics modeller is planning it: approve the plan "
                  "in the chat to build it.")
         self.plan_physics(got["goal"])
+
+    # -- Typhon post-processing plugins (council_core.postprocess_maker) ---------
+    def on_typhon_plugin(self) -> None:
+        """"Typhon plugin from script…": the open .py file, if any, in the
+        maker window (council_qt.widgets.postprocess_maker)."""
+        from ..widgets.postprocess_maker import MakerActions, PluginMaker
+        doc = self.current()
+        start = ""
+        path = getattr(doc, "path", None)
+        if path is not None and str(path).lower().endswith(".py"):
+            start = str(path)
+        actions = MakerActions(
+            self.actions.vault_dir, self.actions.chat,
+            open_folder=lambda folder: self.say(
+                f"The plugin is in {folder}: Open folder… to see its files."))
+        self.maker = PluginMaker(actions, script=start, parent=self)
+        self.maker.show()
 
     def plan_physics(self, goal: str) -> None:
         """Agent mode, the Physics modeller, the goal as the request."""

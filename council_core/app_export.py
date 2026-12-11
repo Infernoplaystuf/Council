@@ -245,6 +245,13 @@ def _reexports(path: Path) -> Set[str]:
     return out
 
 
+#: The post-processing kit a drop-in post-processing plugin imports
+#: (typhon_plugin_api.postprocess; docs/typhon_camera_plugins.md 11.1).
+POSTPROCESS_KIT = ("typhon_plugin_api.postprocess",
+                   "typhon_plugin_api.postprocess_panel",
+                   "typhon_plugin_api.postprocess_child")
+
+
 def _builtin_plugin_modules(root: Path) -> Set[str]:
     """Every module of the built-in Typhon plugins: the plugin host loads
     them by name (typhon_plugins.<folder>.<entry>)."""
@@ -305,6 +312,10 @@ def council_modules(project_dir: Path,
                              "council_qt.widgets.classifier_picker"))
             if prefix == "council_core.plugin_host":
                 todo.extend(_builtin_plugin_modules(root))
+                # Post-processing plugins (a user's script; 11 December
+                # 2026) are drop-ins whose plugin.py imports the kit:
+                # nothing in Typhon imports it, so it is named here.
+                todo.extend(POSTPROCESS_KIT)
     return dict(sorted(found.items()))
 
 
@@ -869,11 +880,118 @@ def plugin_choices(project_dir: Path) -> List[Tuple[str, str, bool]]:
             name = pid
         out.append((pid, name, pid in runs))
     known = {pid for pid, _n, _o in out}
+    for drop in dropin_plugins(project_dir):
+        if drop.id not in known:
+            known.add(drop.id)
+            out.append((drop.id, drop.label, drop.id in runs))
     for pid in project.base_set + project.added:
         if pid not in known:
             known.add(pid)
             out.append((pid, pid, pid in runs))
     return out
+
+
+@dataclass
+class DropIn:
+    """An approved plugin from the plugin home's plugins folder (one the
+    user copied in or the Build tab installed, e.g. a post-processing
+    plugin made from a script) that an export can carry."""
+    id: str
+    name: str
+    folder: Path
+    version: str
+    internet: bool
+    postprocess: bool
+    needs: List[str] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        kind = "post-processing" if self.postprocess else "your plugin"
+        return f"{self.name} ({kind})"
+
+
+def _is_postprocess(folder: Path) -> bool:
+    try:
+        text = (folder / "plugin.py").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return "ScriptPlugin" in text and "postprocess" in text
+
+
+def dropin_plugins(project_dir: Path) -> List[DropIn]:
+    """Every APPROVED plugin in the plugins folder of the plugin home this
+    project uses, by folder name. A plugin not yet approved is left out:
+    it is approved in Typhon's Plugins… first, so an export never carries
+    code nobody said yes to. Reads only."""
+    from council_core import plugin_lists as pl
+    from council_core import plugin_manifest as pm
+
+    try:
+        project = pl.read_project(project_dir)
+    except pl.PluginListError:
+        return []
+    if project is None:
+        return []
+    home = pl.resolve_home(project.plugin_home or None).path
+    try:
+        approvals = pl.read_approvals(home)
+    except pl.PluginListError:
+        return []
+    third = pl.plugins_folder(home)
+    try:
+        entries = sorted(third.iterdir(), key=lambda p: p.name) \
+            if third.is_dir() else []
+    except OSError:
+        entries = []
+    out: List[DropIn] = []
+    seen = set()
+    for entry in entries:
+        if not entry.is_dir() or entry.name.startswith((".", "_")):
+            continue
+        try:
+            m = pm.read(entry, builtin=False)
+        except Exception:                                 # noqa: BLE001
+            continue
+        given = approvals.get(m.id)
+        if given is None or m.id in seen:
+            continue
+        seen.add(m.id)
+        post = _is_postprocess(entry)
+        needs: List[str] = []
+        if post:
+            try:
+                from typhon_plugin_api import postprocess as pp
+                contract = pp.read_contract_file(entry / "script.py")
+                needs = [str(n) for n in contract.needs]
+            except Exception:                             # noqa: BLE001
+                needs = []
+        out.append(DropIn(id=m.id, name=m.name or m.id, folder=entry,
+                          version=str(m.version), internet=given.internet,
+                          postprocess=post, needs=needs))
+    return out
+
+
+def _copy_dropins(project_dir: Path, home: Path,
+                  plugins: Mapping[str, bool]) -> List[DropIn]:
+    """Copy each ticked approved plugin into the export's own plugin home
+    (`home`/plugins/<folder>, no __pycache__ or compiled files) and approve
+    it there as it was approved here, so the other machine asks nothing."""
+    from council_core import plugin_lists as pl
+    from council_core import plugin_loader
+
+    chosen = [d for d in dropin_plugins(project_dir) if plugins.get(d.id)]
+    if not chosen:
+        return []
+    target_root = pl.plugins_folder(home)
+    target_root.mkdir(parents=True, exist_ok=True)
+    for drop in chosen:
+        target = target_root / drop.folder.name
+        shutil.copytree(drop.folder, target, ignore=shutil.ignore_patterns(
+            "__pycache__", "*.pyc", "*.pyo", "*.tmp"))
+        held = plugin_loader.read_folder(target, drop.id)
+        pl.approve(home, drop.id, drop.version, held.hashes(),
+                   internet=drop.internet)
+    return chosen
 
 
 def _set_plugins(project_dir: Path, plugins: Mapping[str, bool]) -> None:
@@ -900,7 +1018,10 @@ def export_app(project_dir: Path, dest_parent: Path, *,
     generated app. `plugins` ({id: on}, from the Designer's tick boxes)
     switches each plugin on or off in the exported copy's plugin list;
     every built-in plugin's code goes with it either way, so a plugin left
-    off can be ticked in the exported Typhon's Plugins… later."""
+    off can be ticked in the exported Typhon's Plugins… later. An approved
+    plugin of the user's own (dropin_plugins: one copied into the plugin
+    home, e.g. a post-processing plugin the Build tab made) goes only when
+    ticked: copied into the export's data/plugin_home and approved there."""
     src = Path(project_dir).resolve()
     if not (src / "main.py").is_file() or not (src / "app.py").is_file():
         raise ExportError(f"{src} is not a generated app (no main.py and "
@@ -992,6 +1113,18 @@ def export_app(project_dir: Path, dest_parent: Path, *,
                _readme(name, required, optional, commit))
         data = staging / DATA_DIR
         data.mkdir()
+        carried: List[DropIn] = []
+        if plugins:
+            carried = _copy_dropins(src, data / "plugin_home", plugins)
+        if any(d.needs for d in carried):
+            lines = ["", "# Post-processing plugins — each runs in the "
+                         "Python chosen in its window:"]
+            for drop in carried:
+                for need in drop.needs:
+                    lines.append(f"# {need.split('|')[0]}    — {drop.name}")
+            req = staging / "requirements.txt"
+            _write(req, req.read_text(encoding="utf-8")
+                   + "\n".join(lines) + "\n")
         if with_classifiers:
             import frame_classes
             store = Path(frame_classes.classifier_store())
@@ -1008,7 +1141,8 @@ def export_app(project_dir: Path, dest_parent: Path, *,
             "council_modules": list(modules),
             "requires": required, "optional": optional,
             "with_classifiers": bool(with_classifiers),
-            "plugins": {k: bool(v) for k, v in (plugins or {}).items()}}
+            "plugins": {k: bool(v) for k, v in (plugins or {}).items()},
+            "dropin_plugins": [d.id for d in carried]}
         _write(staging / EXPORT_FILE, json.dumps(record, indent=2) + "\n")
         os.replace(staging, dest)
     except BaseException:

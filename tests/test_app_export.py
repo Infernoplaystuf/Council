@@ -144,8 +144,81 @@ def test_typhon_plugins_exports_and_starts(tmp_path, monkeypatch):
     assert (lib / "council_core/plugin_host.py").is_file()
     assert (lib / "typhon_plugins/trigger/plugin.json").is_file()
     assert (lib / "typhon_plugins/send_trigger/panel.py").is_file()
+    # The post-processing kit a drop-in plugin made from a script imports.
+    for kit in ("postprocess.py", "postprocess_panel.py",
+                "postprocess_child.py"):
+        assert (lib / "typhon_plugin_api" / kit).is_file(), kit
     checked = ae.check(result.folder)
     assert checked.ok, checked.output[-2000:]
+
+
+def test_an_approved_postprocess_plugin_travels_when_ticked(tmp_path,
+                                                            monkeypatch):
+    """Step 3 of the post-processing plugins (Andy, 11 December 2026): an
+    approved plugin of the user's own (here the example made from a
+    script) is a tick box in Export app…; ticked, it is copied into the
+    export's own plugin home and approved there. One not approved is never
+    offered."""
+    import shutil
+    from council_core import plugin_lists as pl
+    from council_core import plugin_loader
+    home = tmp_path / "plugin_home"
+    plugins = pl.plugins_folder(home)
+    plugins.mkdir(parents=True)
+    example = ROOT / "examples" / "typhon_plugins" / "example_postprocess"
+    shutil.copytree(example, plugins / "brightness",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    (plugins / "brightness" / "__pycache__").mkdir()
+    (plugins / "brightness" / "__pycache__" / "x.pyc").write_bytes(b"x")
+    held = plugin_loader.read_folder(plugins / "brightness",
+                                     "example.brightness")
+    pl.approve(home, "example.brightness", "1.0.0", held.hashes())
+    shutil.copytree(example, plugins / "not_approved",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    doc = json.loads((plugins / "not_approved" / "plugin.json").read_text(
+        encoding="utf-8"))
+    doc["id"], doc["short"] = "example.other", "other"
+    (plugins / "not_approved" / "plugin.json").write_text(
+        json.dumps(doc), encoding="utf-8")
+    monkeypatch.setenv("TYPHON_PLUGIN_HOME", str(home))
+    project = Path(rex.build("typhon_plugins", project="tp_pp",
+                             vault_dir=tmp_path / "vault", target="qt"))
+
+    drops = ae.dropin_plugins(project)
+    assert [d.id for d in drops] == ["example.brightness"]
+    assert drops[0].postprocess and "numpy" in drops[0].needs
+    choices = {pid: (name, on) for pid, name, on in ae.plugin_choices(project)}
+    assert "example.other" not in choices
+    name, on = choices["example.brightness"]
+    assert "(post-processing)" in name and on is False
+
+    left = ae.export_app(project, tmp_path / "out1",
+                         plugins={"example.brightness": False})
+    assert not (left.folder / "data" / "plugin_home").exists()
+
+    result = ae.export_app(project, tmp_path / "out2",
+                           plugins={"example.brightness": True})
+    there = result.folder / "data" / "plugin_home"
+    copied = pl.plugins_folder(there) / "brightness"
+    assert (copied / "script.py").is_file()
+    assert not (copied / "__pycache__").exists(), "no compiled code"
+    assert not (pl.plugins_folder(there) / "not_approved").exists()
+    approved = pl.read_approvals(there)
+    assert approved["example.brightness"].files == \
+        plugin_loader.read_folder(copied, "example.brightness").hashes()
+    assert "example.brightness" in pl.read_project(result.folder).runs()
+    from council_core import plugin_host as ph
+    reg = ph.discover(there, approvals=approved)
+    record = reg.records["example.brightness"]
+    assert not record.problem and not record.approval, \
+        (record.problem, record.approval)
+    req = (result.folder / "requirements.txt").read_text(encoding="utf-8")
+    assert "Post-processing plugins" in req and "# numpy" in req
+    record = json.loads((result.folder / ae.EXPORT_FILE).read_text(
+        encoding="utf-8"))
+    assert record["dropin_plugins"] == ["example.brightness"]
+    # The plugin home here is untouched.
+    assert set(pl.read_approvals(home)) == {"example.brightness"}
 
 
 def test_refusals_write_nothing(typhon, tmp_path):

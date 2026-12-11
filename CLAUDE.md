@@ -286,6 +286,16 @@ same list.
   optional "EVK4 view" plugin (`typhon_plugins/evk_view/`) and the settings
   check `check_evk.bat` / `python -m typhon_plugins.prophesee.evk_check`:
   `docs/handoff/typhon_evk_settings_log_2026-12-09.md`.
+- Post-processing plugins made from a plain Python script (`SETTINGS`,
+  `NEEDS`, `INPUT`, `process(recording, output, settings, report)`; the
+  kit `typhon_plugin_api/postprocess.py`, its window and its child
+  process; plugin API 1.1; the example
+  `examples/typhon_plugins/example_postprocess/`; `python -m
+  typhon_plugin_api.postprocess`; the Build tab's "Typhon plugin from
+  script…", `council_core/postprocess_maker.py`, converting a script with
+  the coder model, testing, packaging, checking and installing it; an
+  approved one a tick box in Export app…, `app_export.dropin_plugins`):
+  `docs/typhon_camera_plugins.md` section 11.1.
 - The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
   of a triggered run kept in memory, and the ones around each serial
   message saved, with a max frame and a 32-bit sum frame; the serial port

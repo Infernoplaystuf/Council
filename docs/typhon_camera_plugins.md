@@ -6,7 +6,8 @@ plugins that ship with Typhon. You can add support for any other camera by
 writing a plugin for it: one folder holding a small `plugin.json` and some
 Python. You don't need to change any of Typhon's own code.
 
-This guide covers plugin API **1.0**. It walks through a complete working
+This guide covers plugin API **1.1** (1.0 plus the post-processing kit of
+section 11.1). It walks through a complete working
 example, a plugin for any USB webcam that OpenCV can open:
 [`examples/typhon_plugins/example_webcam/`](../examples/typhon_plugins/example_webcam/).
 
@@ -423,8 +424,14 @@ never in `<vault>/classifiers`, the library the other apps share.
 **On and off.** **Plugins…** lists every plugin, built in or from someone
 else, of every kind (feature, trigger source, camera), each with a tick box.
 The Designer's **Export app…** asks the same: a tick box per plugin, written
-into the exported copy's plugin list. Every plugin's code goes with the
-export either way, so one left off can be ticked later.
+into the exported copy's plugin list. Every built-in plugin's code goes
+with the export either way, so one left off can be ticked later. A plugin
+of your own in the plugin home's `plugins` folder (copied in, or made by
+the Build tab) is listed there too once it is **approved**, named
+"(post-processing)" or "(your plugin)"; it goes only when ticked: its
+folder is copied into the export's `data/plugin_home/plugins/` (no
+`__pycache__`) and approved there as it was here, so the other PC asks
+nothing. A plugin not yet approved is not offered.
 
 **What Typhon reads, and when.** When Typhon starts (or opens a project, or
 you press **Rescan**), it reads every file of every plugin folder and
@@ -535,6 +542,164 @@ The same folder, manifest, review and approval apply to:
   is why the PLC's "expose while on" mode asks for it to be set in the
   pylon Viewer.
 
+### 11.1 Post-processing plugins: a plain Python script
+
+Post-processing (anything done to a recording after it is saved) is added
+as a plugin made from **one ordinary Python script**. The script never
+imports Typhon or the Council, so you can write, run and debug it anywhere.
+A small kit, `typhon_plugin_api.postprocess`, turns it into a Typhon
+plugin: a toolbar button, a window with a settings form drawn from the
+script, Run and Stop, and "Run after each recording". The worked example is
+[`examples/typhon_plugins/example_postprocess/`](../examples/typhon_plugins/example_postprocess/)
+(the brightness of every picture of a run, as a CSV).
+
+**The script** (`script.py`):
+
+```python
+"""Smoke plume area per frame.           <- first line: the plugin's name
+
+The rest of the docstring is shown under the name in its window.
+"""
+from pathlib import Path
+
+NEEDS = ["numpy", "opencv-python|opencv-python-headless"]   # pip names
+INPUT = "frames"                         # "frames", "events" or "any"
+
+SETTINGS = {
+    "threshold": 40,                     # whole number -> whole-number box
+    "min_area_px": 25.0,                 # number       -> number box
+    "label": "plume",                    # text         -> text box
+    "save_overlay": True,                # True / False -> tick box
+    "method": ["otsu", "fixed"],         # list         -> drop-down (first)
+    "mask_file": Path(""),               # Path("...")  -> file box + Browse
+}
+SETTINGS_HELP = {"threshold": "Pixel level counted as smoke"}   # tooltips
+
+def process(recording, output, settings, report=print):
+    """recording: the run; output: a new, empty folder for the results."""
+    frames = recording.frames            # this run's pictures, in order
+    for i, frame in enumerate(frames):
+        ...
+        report(f"{i + 1}/{len(frames)} frames", (i + 1) / len(frames))
+    return {"frames": len(frames)}       # optional: a JSON-able summary
+```
+
+The rules:
+
+1. `SETTINGS` is a dict written out in the script, of plain values only:
+   a whole number, a number, text, `True`/`False`, a list of choices (the
+   first is the default), or `Path("...")`. Typhon reads it from the text
+   with `ast`; the script is **never imported into Typhon**. `NAME = "..."`
+   overrides the docstring's first line.
+2. `process(recording, output, settings[, report])` is at the top level.
+   `settings` holds every key of `SETTINGS` with the user's values, a
+   `Path` for a path box. It writes only into `output`: a new folder
+   `<run>_<name>` beside the run (`_2`, `_3` ... on a rerun), so nothing is
+   written over. What it returns goes into `output/result.json`, with the
+   settings, the script's sha256, the Python used and the times. A raised
+   error is shown in the window and written there too.
+3. `recording` is path-like (`open`, `Path`, `os.fspath` take it): the
+   run's folder, or for `INPUT = "events"` the run's `<run>_events.raw`. It
+   also knows the run: `.folder`, `.run`, `.frames`, `.frames_csv`,
+   `.end_record` (a dict), `.events`, `.tyraw` (a raw-format run's frame
+   stack) and `.camera_record`. Run on its own, a script gets a plain path;
+   `typhon_plugin_api.postprocess_child.recording_info(path)` (standard
+   library only) gives the same object outside Typhon.
+4. `report(text, fraction)` drives the window's progress bar; `print()`
+   goes into the window's output pane.
+5. `NEEDS` lists pip package names, `"a|b"` for either. Typhon checks them
+   in the chosen Python before each run and says what to install. It never
+   installs anything. Leave them **out** of `plugin.json`'s `"python"`,
+   which is checked against Typhon's own Python.
+
+**The plugin folder**:
+
+```
+smoke_area/
+  plugin.json        kind "feature", "api": "1.1",
+                     "contributes": ["panel", "run_hooks"], "network": "none"
+  plugin.py          the four lines below
+  script.py          the script
+  tests/test_script.py   (recommended) process() on a simulated recording
+```
+
+```python
+from typhon_plugin_api.postprocess import ScriptPlugin
+
+class Plugin(ScriptPlugin):
+    SCRIPT = "script.py"      # OUTPUT = "area" names the output folders
+```
+
+**How it runs.** Every run is a **child process** under the window's
+**Python to use** (Typhon's own by default, or, say, an Anaconda env's
+`python.exe` that has the camera maker's SDK). The child runs at below-normal
+priority, so a recording keeps the CPU; with `"network": "none"` it refuses
+connections off the PC; Stop, closing the window's plugin, or closing
+Typhon ends it with everything it started. It runs the **approved bytes**
+of `script.py` (read through `ctx.read_data`): an edited script runs from
+the next start. A script that crashes, hangs or eats memory cannot take
+Typhon or a recording down. It is still ordinary Python with your rights
+on the PC, like any plugin you approve.
+
+**In Typhon.** The plugin's toolbar button opens its window: the recording
+(**Latest recording**, the **Slider's folder**, **Browse folder…** or
+**Browse file…**), the settings, Python to use with **Check packages**,
+**Run after each recording** (off at first), **Wait until a recording
+stops before starting** (on), **Run**, **Stop**, **Open results**, a
+progress bar and the script's output. The window's values are kept in the
+project (`set.<key>`, `python`, `after_run`, `wait_for_stop`). With Run
+after each recording on, `on_run_finished` queues the script on each
+camera's part of the run and returns at once; the run's end record gets a
+block naming the output folders. Jobs run one at a time per plugin.
+
+**From the Council's Build tab.** **Typhon plugin from script…** (on the
+Build tab's top row) does all of this for you, offline, with the Council's
+own coder model (US-made models only):
+
+1. **Script**: the open `.py` file, or **Browse…**; or tick **New from a
+   description** and say what it should do. Your file is never changed.
+2. **Read**: a script that already follows the contract needs no model.
+3. **Convert with the coder model**: the model rewrites a copy into the
+   contract (hard-coded paths and constants, `argparse` options and Tk
+   boxes become `SETTINGS`; windows go; a shown plot becomes a saved PNG).
+   The copy is run on the **Sample recording** you give (a simulated
+   5-picture run when you give none); a problem goes back to the model,
+   three rounds at most, and it stops when the same problem comes back.
+4. **Side by side**: your script and the converted one (which you may
+   edit), and a table of every setting and the line it came from
+   ("line 6: THRESH = 40").
+5. **Test** runs it again as Typhon would. **Make plugin** writes the
+   plugin folder into `<vault>/typhon_postprocess/` and runs the check on
+   it. **Install into Typhon** copies it into the plugins folder; an
+   installed plugin of the same id is moved to
+   `<plugin home>/plugins_replaced/`, never written over. Then press
+   **Rescan** and **Review and approve…** in Typhon's Plugins….
+
+The code is `council_core/postprocess_maker.py` and
+`council_qt/widgets/postprocess_maker.py`.
+
+**From a command line** (a Council checkout on `PYTHONPATH`):
+
+```
+python -m typhon_plugin_api.postprocess contract script.py     what Typhon reads
+python -m typhon_plugin_api.postprocess sample  some\folder    a 5-frame test run
+python -m typhon_plugin_api.postprocess run     script.py <run folder or file>
+        [--set threshold=50] [--python C:\envs\evk\python.exe] [--out folder]
+```
+
+`python -m typhon_plugin_api.check <folder>` also checks a post-processing
+plugin: the script follows the contract, runs in a child process on a
+5-frame simulated recording writing only into its output folder, and runs
+after a 3-frame recording with Run after each recording on (skipped, and
+said, when its `NEEDS` are not installed, or for `INPUT = "events"`).
+
+Exported apps (Designer **Export app…**) carry the kit. Each approved
+post-processing plugin is a tick box in Export app…: ticked, it is copied
+into the export's own plugin home, approved and switched on there, and its
+`NEEDS` are listed at the end of the export's `requirements.txt` (they are
+installed into the Python its window uses). Left unticked, copy its folder
+into the plugins folder on that PC by hand and approve it there.
+
 The full API reference is `typhon_plugin_api/__init__.py`, and its working
 notes are `docs/typhon_plugin_api_notes.md`.
 
@@ -564,7 +729,7 @@ notes are `docs/typhon_plugin_api_notes.md`.
 | *its id ... holds an underscore* | Use dots and plain letters: `acme.thermal`, not `acme_thermal`. |
 | *another folder ... holds a plugin with the id ...* | Two copies are in the plugins folder; take one out. |
 | *it holds compiled code* | Delete `__pycache__`, `.pyc` and `.dll` files from the folder. |
-| *it was written for plugin API X* | Set `"api"` to the version this Typhon has (`1.0`). |
+| *it was written for plugin API X* | Set `"api"` to the version this Typhon has (`1.1`; `1.0` works too unless the plugin uses the post-processing kit). |
 | *needs Python package ...* | Install it into the Python that Typhon runs under. Typhon never installs anything. |
 | *faulted* | Look in `<project>/plugin_errors.log` for the traceback. The plugin is off until the next start. |
 | *its backend name ... has no dot* | Set `backend` to your id. |
@@ -580,11 +745,18 @@ covers `typhon_plugin_api/`, `typhon_plugins/`,
 `council_core/plugin_host.py`, `plugin_loader.py`, `plugin_manifest.py`,
 `plugin_lists.py`, `cameras.py` (`Device`, `Frame`, `CameraInfo`),
 `camera_settings.py` (`Provider`, `Setting`), `camera_capabilities.py`,
-`council_qt/widgets/plugin_panels.py`, the fake host and the check command.
+`council_qt/widgets/plugin_panels.py`, the fake host, the check command and
+the post-processing kit (`typhon_plugin_api/postprocess*.py`, with its
+example `examples/typhon_plugins/example_postprocess/`, and the Build tab's
+maker, `council_core/postprocess_maker.py`, whose prompt restates the
+contract).
 `tests/test_typhon_plugins_check.py` runs the example through the check, so a
 change that breaks the example fails the suite.
 
 Plugin API history: 0.1 to 0.3 were working versions while the built-in
 plugins shaped it (October 2026). **1.0** (9 November 2026) froze the API.
+**1.1** (11 December 2026) added the post-processing kit
+(`typhon_plugin_api.postprocess`, `has("kit.postprocess")`, section 11.1);
+a 1.0 plugin runs unchanged.
 From 1.0, an addition raises the minor number and a removal or change raises
 the major.
