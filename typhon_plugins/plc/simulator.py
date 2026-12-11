@@ -30,6 +30,10 @@ class SimulatedPlc:
                  speed_offset: int = 1, running: bool = True) -> None:
         self.holding: List[int] = [0] * REGISTERS
         self.inputs: List[int] = [0] * REGISTERS
+        #: coils (MC) and discrete inputs (MI), 0 or 1: the general
+        #: trigger's "a bit turns on" (a test sets them)
+        self.coils: List[int] = [0] * REGISTERS
+        self.discretes: List[int] = [0] * REGISTERS
         self.speed_mm_s = float(speed_mm_s)
         self.pitch_mm = float(pitch_mm)
         self.scan_ms = float(scan_ms)
@@ -123,6 +127,18 @@ class SimulatedPlc:
         with self._lock:
             off = self.count_offset
             self.holding[off] = (self.holding[off] + 1) & 0xFFFF
+
+    def set_bit(self, offset: int, on: bool, table: str = "coil") -> None:
+        """Turn a coil (MC) or discrete input (MI) on or off now."""
+        with self._lock:
+            bits = self.coils if table == "coil" else self.discretes
+            bits[int(offset)] = 1 if on else 0
+
+    def set_register(self, offset: int, value: int) -> None:
+        """Put a value in a holding register now (a step number, an
+        encoder's count)."""
+        with self._lock:
+            self.holding[int(offset)] = int(value) & 0xFFFF
 
     def exposure_start(self) -> float:
         """An exposure starts now (the start count goes up)."""
@@ -238,6 +254,17 @@ class SimulatedPlc:
             return bytes([fn | 0x80, code])
 
         with self._lock:
+            if fn in (1, 2) and len(pdu) >= 5:
+                start, count = struct.unpack(">HH", pdu[1:5])
+                table = self.coils if fn == 1 else self.discretes
+                if count < 1 or start + count > len(table):
+                    return error(2)
+                bits = table[start:start + count]
+                data = bytearray((count + 7) // 8)
+                for i, bit in enumerate(bits):
+                    if bit:
+                        data[i // 8] |= 1 << (i % 8)
+                return bytes([fn, len(data)]) + bytes(data)
             if fn in (3, 4) and len(pdu) >= 5:
                 start, count = struct.unpack(">HH", pdu[1:5])
                 table = self.holding if fn == 3 else self.inputs

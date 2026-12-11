@@ -1,9 +1,23 @@
 """
 typhon.plc — PLC trigger (Do-More): an AutomationDirect Do-More PLC
-(programmed in Do-More Designer) tells Typhon when a part — a bottle on a
-conveyor — passes a photo-eye, and Typhon makes sure the camera takes its
-picture when the bottle is in the middle of the view, whatever the
-latency (Andy, 24 November 2026; both modes picked the same day).
+(programmed in Do-More Designer) tells Typhon when something happens, and
+Typhon makes sure the camera takes its picture at the right moment after
+it, whatever the latency (Andy, 24 November 2026; both modes picked the
+same day). Written first for bottles on a belt; since 11 December 2026
+for any setup (Andy: "it should not work solely for bottles on a belt"):
+
+  what is an event   a count goes up (the old bottle count), a bit turns
+                     on / off / either (a coil MC, an input MI, MHR8:3),
+                     a register changes or crosses a value, or a timer
+                     while a bit is on; then only every Nth (timing.py)
+  the delay          none, a time, a distance at a speed (mm, inches, or
+                     degrees at rpm), or encoder counts (the ladder waits
+                     in wire mode: Typhon writes the counts to a register;
+                     Typhon waits in network mode)
+  the words          one word for what is pictured (part, bottle, blade)
+
+Every older setting keeps its key and meaning, and its default gives the
+old behaviour (count goes up, distance at a speed in mm).
 
 OPTIONAL
 Built in, off in a new project (council_core/plugin_host.OPTIONAL_BUILTINS):
@@ -19,10 +33,10 @@ TWO MODES (timing.py has the sums)
            "Keep the delay matched" it sets it again between runs when the
            speed changes. Microsecond timing, done by the camera.
   Network  no wire: the plugin offers a trigger source, "PLC (network)",
-           under Trigger from. Its thread reads the PLC's bottle count
-           every poll_ms; each rise is a bottle, fired (Capture now on the
-           run's cameras) when it should be in the middle of the view.
-           Timing spread: a poll and the PC's scheduling (a few ms).
+           under Trigger from. Its thread reads the watched register (or
+           bit) every poll_ms; each event is fired (Capture now on the
+           run's cameras) after its delay. Timing spread: a poll and the
+           PC's scheduling (a few ms).
 
 THE PLC SIDE (docs/typhon_plc_trigger.md, the Do-More Designer sheet)
 Modbus TCP, which Do-More's internal Ethernet port serves when "Enable
@@ -101,9 +115,13 @@ class PlcLink:
         #: COM port opens once): closing this link leaves it open.
         self.owns = owns
         self.count_at = parse_address(settings.count_register)
+        self.watch_at = parse_address(settings.watched())
         self.speed_at = (parse_address(settings.speed_register)
                          if settings.speed_source == timing.SPEED_PLC
-                         else None)
+                         and timing.uses_speed(settings) else None)
+        self.encoder_at = (parse_address(settings.encoder_register)
+                           if settings.delay_kind == timing.DELAY_COUNTS
+                           else None)
         self.rtt_s = 0.0
 
     def close(self) -> None:
@@ -119,8 +137,24 @@ class PlcLink:
         self.rtt_s = rtt if self.rtt_s == 0 else 0.9 * self.rtt_s + 0.1 * rtt
         return value, got
 
+    def read_watch(self) -> Tuple[int, float]:
+        """The trigger's register or bit: (value, when it was read)."""
+        sent = time.perf_counter()
+        value = self.client.read_value(self.watch_at)
+        got = time.perf_counter()
+        rtt = got - sent
+        self.rtt_s = rtt if self.rtt_s == 0 else 0.9 * self.rtt_s + 0.1 * rtt
+        return value, got
+
+    def read_encoder(self) -> Optional[int]:
+        """The encoder's count (the counts delay), or None."""
+        if self.encoder_at is None:
+            return None
+        return self.client.read_value(self.encoder_at)
+
     def read_speed(self) -> Optional[float]:
-        """mm/s: the fixed speed, or the PLC's register over its scale."""
+        """The speed in the settings' units (mm/s, in/s or rpm): the fixed
+        speed, or the PLC's register over its scale."""
         if self.speed_at is None:
             return self.settings.speed_mm_s
         raw = self.client.read_one(self.speed_at)
@@ -141,9 +175,11 @@ def _pause(stop: threading.Event, seconds: float) -> None:
 
 
 class PlcSource:
-    """The network mode's trigger source for one run: reads the bottle
-    count every poll and fires each bottle at its time (a heap of times;
-    one thread does both). Repeated start/stop are harmless; once
+    """The network mode's trigger source for one run: reads the watched
+    register (or bit) every poll and fires each event at its time (a heap
+    of times; one thread does both); a gated timer fires every timer_ms
+    while its bit is on; an encoder-count delay fires when the encoder
+    has gone up the counts. Repeated start/stop are harmless; once
     stopped it stays stopped (the TriggerSource contract)."""
 
     camera_line = False
@@ -187,9 +223,16 @@ class PlcSource:
 
     def _run(self, link: PlcLink, fire: Callable[[api.TriggerEvent], None]
              ) -> None:
-        poll = self.settings.poll_ms / 1000.0
+        s = self.settings
+        poll = s.poll_ms / 1000.0
         pending: List[float] = []
-        last: Optional[int] = None
+        #: encoder-count delays: (encoder at the event, events waiting)
+        by_count: List[List[int]] = []
+        watch = timing.EventWatch(s)
+        timed = s.trigger == timing.TRIG_TIMER
+        period = s.timer_ms / 1000.0
+        tick_at: Optional[float] = None
+        counts = s.delay_kind == timing.DELAY_COUNTS
         speed: Optional[float] = None
         speed_at = 0.0
         next_poll = self._clock()
@@ -198,47 +241,76 @@ class PlcSource:
                 now = self._clock()
                 while pending and pending[0] <= now:
                     heapq.heappop(pending)
-                    self.fired += 1
-                    self.fire_times.append(now)
-                    fire(api.TriggerEvent(source=self.name,
-                                          number=self.fired,
-                                          at=time.time()))
+                    self._fire(fire, now)
+                if timed and tick_at is not None:
+                    while tick_at <= now:
+                        if watch.nth(1):
+                            self.bottles += 1
+                            self._fire(fire, now)
+                        tick_at += period
                 if now >= next_poll:
                     try:
                         if speed is None or now - speed_at > 0.25:
                             speed = link.read_speed()
                             speed_at = now
-                        count, seen = link.read_count()
+                        value, seen = link.read_watch()
+                        encoder = link.read_encoder() if counts else None
                         self.error = ""
                     except ModbusError as exc:
                         self.error = str(exc)
                         next_poll = now + 0.2
                         continue
-                    step = timing.count_step(last, count)
-                    last = count
-                    if step:
+                    if encoder is not None:
+                        while by_count and timing.count_step(
+                                by_count[0][0], encoder, limit=65535
+                                ) >= s.delay_counts:
+                            for _ in range(by_count.pop(0)[1]):
+                                self._fire(fire, self._clock())
+                    step = watch.step(value)
+                    if timed:
+                        if watch.gate_on and tick_at is None:
+                            first = timing.fire_at(s, speed, seen, poll,
+                                                   link.rtt_s)
+                            tick_at = seen if first is None else first
+                        elif not watch.gate_on:
+                            tick_at = None
+                    elif step:
                         self.bottles += step
                         if step > 1:
                             self.merged += step - 1
-                        when = timing.fire_at(self.settings, speed, seen,
-                                              poll, link.rtt_s)
-                        if when is None:
-                            when = seen
-                        if when < self._clock():
-                            self.late += step
-                        for _ in range(step):
-                            heapq.heappush(pending, when)
+                        if counts and encoder is not None:
+                            by_count.append([encoder, step])
+                        else:
+                            when = timing.fire_at(s, speed, seen, poll,
+                                                  link.rtt_s)
+                            if when is None:
+                                when = seen
+                            if when < self._clock():
+                                self.late += step
+                            for _ in range(step):
+                                heapq.heappush(pending, when)
                     next_poll = max(next_poll + poll, now)
-                wake = next_poll if not pending else min(next_poll,
-                                                         pending[0])
+                wake = next_poll
+                if pending:
+                    wake = min(wake, pending[0])
+                if timed and tick_at is not None:
+                    wake = min(wake, tick_at)
                 wait = wake - self._clock()
                 if wait > 0:
                     _pause(self._stop, wait)
         finally:
             link.close()
 
+    def _fire(self, fire: Callable[[api.TriggerEvent], None],
+              now: float) -> None:
+        self.fired += 1
+        self.fire_times.append(now)
+        fire(api.TriggerEvent(source=self.name, number=self.fired,
+                              at=time.time()))
+
     def summary(self) -> Dict[str, Any]:
-        return {"bottles_seen": self.bottles, "triggers": self.fired,
+        return {"events_seen": self.bottles,
+                "bottles_seen": self.bottles, "triggers": self.fired,
                 "late": self.late, "merged": self.merged,
                 "error": self.error}
 
@@ -314,7 +386,9 @@ class PlcPlugin:
                                   "serial_port", "baud", "parity",
                                   "stop_bits", "count_register",
                                   "speed_register", "speed_source",
-                                  "simulated"))
+                                  "simulated", "trigger", "bit_register",
+                                  "value_register", "delay_kind",
+                                  "encoder_register"))
         self.settings = new
         why = self._save()
         if new.simulated and self.sim is not None:
@@ -478,15 +552,22 @@ class PlcPlugin:
         self._close_serial()
 
     def read_now(self) -> Dict[str, Any]:
-        """Read the PLC once (count, speed, the delay they make)."""
+        """Read the PLC once (the watched register or bit, the count, the
+        speed, the delay they make)."""
         out: Dict[str, Any] = {"connected": False, "error": "",
                                "count": None, "speed": None,
-                               "delay_us": None}
+                               "delay_us": None, "watch": None}
         try:
             if self._link is None:
                 self._link = self.make_link()
             link = self._link
-            out["count"] = link.read_count()[0]
+            out["watch"] = link.read_watch()[0]
+            if self.settings.trigger == timing.TRIG_COUNT:
+                out["count"] = out["watch"]
+            else:
+                out["count"] = self._read_quietly(link, "count_register")
+            out["encoder"] = (self._read_quietly(link, "encoder_register")
+                              if link.encoder_at is not None else None)
             out["speed"] = link.read_speed()
             out["connected"] = True
             out["timer"] = self._read_timer(link)
@@ -498,6 +579,14 @@ class PlcPlugin:
         out["delay_us"] = timing.camera_delay_us(self.settings, out["speed"])
         self.reading = out
         return out
+
+    def _read_quietly(self, link: PlcLink, key: str) -> Optional[int]:
+        """A register named by a setting, or None (not mapped, not set)."""
+        try:
+            return int(link.client.read_value(
+                parse_address(getattr(self.settings, key))))
+        except (ModbusError, ValueError, OSError):
+            return None
 
     def _read_timer(self, link: PlcLink) -> Optional[bool]:
         """True when the PLC's timer triggers the camera, False when the
@@ -542,24 +631,59 @@ class PlcPlugin:
 
     # -- wire mode: the camera's TriggerDelay -------------------------------
     def apply_delay(self, quiet: bool = False) -> str:
-        """Set the active camera's trigger delay from the speed now. What
-        happened, in words (on the UI thread: frame_camera's rule)."""
-        delay = self.reading.get("delay_us")
-        if delay is None:
+        """Set the active camera's trigger delay from the delay settings
+        (and the speed now), and, for an encoder-count delay or every Nth,
+        write the ladder's registers. What happened, in words (on the UI
+        thread: frame_camera's rule)."""
+        plc_words = "" if quiet else self._write_ladder_registers()
+        # from the settings now (a nudge changed them) and the last speed
+        delay = timing.camera_delay_us(self.settings,
+                                       self.reading.get("speed"))
+        if delay is None or not quiet:
             delay = self.read_now().get("delay_us")
         if delay is None:
-            return self._said("No delay to set: the belt speed is unknown or "
-                              "zero.", quiet)
+            return self._said(plc_words + "No delay to set: the speed is "
+                              "unknown or zero.", quiet)
         if self.ctx is None or not self.ctx.active_camera():
-            return self._said("Connect a camera first.", quiet)
+            return self._said(plc_words + "Connect a camera first.", quiet)
         try:
             out = builtin.set_camera_setting(DELAY_KEY, round(delay, 1))
         except Exception as exc:                          # noqa: BLE001
-            return self._said(f"The camera's trigger delay was not set: "
-                              f"{exc}", quiet)
+            return self._said(f"{plc_words}The camera's trigger delay was "
+                              f"not set: {exc}", quiet)
         took = out.get("value", delay) if isinstance(out, dict) else delay
-        return self._said(f"Trigger delay set to {float(took) / 1000.0:.3f} "
-                          f"ms on {self.ctx.active_camera()}.", quiet)
+        return self._said(f"{plc_words}Trigger delay set to "
+                          f"{float(took) / 1000.0:.3f} ms on "
+                          f"{self.ctx.active_camera()}.", quiet)
+
+    def _write_ladder_registers(self) -> str:
+        """Wire mode: the encoder counts to the preset register (the
+        ladder fires the output that many counts after the event) and
+        every Nth to its register, when they are used. What was written,
+        in words ending in a space, or ""."""
+        s = self.settings
+        if s.mode != timing.MODE_WIRE or not self._set_up():
+            return ""
+        writes = []
+        if s.delay_kind == timing.DELAY_COUNTS:
+            writes.append(("preset_register", s.delay_counts,
+                           "encoder counts"))
+        if s.nth_register.strip():
+            writes.append(("nth_register", s.every_nth, "every Nth"))
+        done = []
+        for key, value, what in writes:
+            text = getattr(s, key)
+            try:
+                at = parse_address(text)
+                if not at.writable:
+                    return (f"{what}: {at.text} must be a holding register. ")
+                if self._link is None:
+                    self._link = self.make_link()
+                self._link.client.write(at, [int(value)])
+            except (ModbusError, ValueError, OSError) as exc:
+                return f"The PLC did not take the {what} ({text}): {exc}. "
+            done.append(f"{value} to {at.text}")
+        return f"Wrote {', '.join(done)}. " if done else ""
 
     # -- the GUI fires the camera through the PLC (Andy, 24 November 2026) --
     def fire_via_plc(self) -> str:
@@ -580,8 +704,8 @@ class PlcPlugin:
                  self.settings.speed_register.upper()}
         if at.text in {t.replace(" ", "") for t in taken}:
             return self._said(f"Fire register {at.text} is already the "
-                              f"bottle count or speed register: pick its "
-                              f"own (MHR3).", False)
+                              f"{self.settings.item} count or speed "
+                              f"register: pick its own (MHR3).", False)
         if not at.writable:
             return self._said(f"Fire register {at.text} is an input "
                               f"register: pick a holding register (MHR3).",
@@ -609,38 +733,85 @@ class PlcPlugin:
 
     # -- auto-calibration ----------------------------------------------------
     def calibrate(self, camera: Optional[str] = None) -> str:
-        """Correct offset_ms from the newest pictures of `camera` (the
-        active one). Slow (reads pictures): call it off the UI thread."""
+        """Centre the object: from the newest pictures of `camera` (the
+        active one), how far the object sits from the middle of the view
+        along its direction of travel, and the delay corrected by that
+        much (offset_ms for a distance delay, delay_counts for an encoder
+        delay). Objects that move in a straight line only; other delays
+        use the nudge buttons. Slow (reads pictures): call it off the UI
+        thread."""
         ctx = self.ctx
         if ctx is None:
             return "The plugin is switched off."
         s = self.settings
+        item = s.item
+        if s.delay_kind not in (timing.DELAY_DISTANCE, timing.DELAY_COUNTS):
+            return (f"Centre the object works with a distance or encoder "
+                    f"delay: with \"{s.delay_kind}\" use the Earlier / "
+                    f"Later buttons.")
+        if s.delay_kind == timing.DELAY_DISTANCE and \
+                s.units == timing.UNIT_DEG:
+            return ("Centre the object works for things that move in a "
+                    "straight line: for degrees use the Earlier / Later "
+                    "buttons.")
         folder = ctx.capture_folder(camera)
         paths = builtin.latest_pictures(folder, s.calibrate_frames)
         if not paths:
-            return ("No pictures to calibrate from: run a triggered capture "
-                    "of a few bottles first.")
+            return (f"No pictures to calibrate from: run a triggered capture "
+                    f"of a few {timing._plural(item)} first.")
         result = builtin.bottle_calibrate(paths, s.direction)
         if result.median_px is None:
-            return (f"No bottle stood out in {len(paths)} picture(s) "
-                    f"({'; '.join(result.skipped[:2])}). Use a plain belt "
-                    f"or set the offset by hand.")
+            return (f"No {item} stood out in {len(paths)} picture(s) "
+                    f"({'; '.join(result.skipped[:2])}). Use a plain "
+                    f"background or set the offset by hand.")
+        unit = s.units if s.units != timing.UNIT_DEG else timing.UNIT_MM
         if s.view_mm <= 0:
-            return ("Set 'View along belt (mm)' first: how many mm of belt "
-                    "the picture spans.")
-        speed = self.reading.get("speed") or self.read_now().get("speed")
-        fix = timing.correction_ms(result.median_px,
-                                   s.view_mm / max(result.width_px, 1),
-                                   speed)
-        if fix is None:
-            return "No correction: the belt speed is unknown or zero."
-        self.update_settings({"offset_ms": round(s.offset_ms + fix, 3)})
+            return (f"Set 'View along the motion' first: how many {unit} "
+                    f"the picture spans along the direction of travel.")
+        per_px = s.view_mm / max(result.width_px, 1)
         spread = result.spread_px
-        return (f"Bottles sat {result.median_px:+.0f} px from the middle in "
+        said = (f"{timing._plural(item).capitalize()} sat "
+                f"{result.median_px:+.0f} px from the middle in "
                 f"{len(result.offsets_px)} picture(s)"
-                + (f" (spread {spread:.0f} px)" if spread is not None else "")
-                + f"; offset now {self.settings.offset_ms:+.3f} ms. "
-                  f"Apply the delay, then run again to check.")
+                + (f" (spread {spread:.0f} px)" if spread is not None
+                   else ""))
+        if s.delay_kind == timing.DELAY_COUNTS:
+            fix = timing.correction_counts(result.median_px, per_px,
+                                           s.count_units)
+            if fix is None:
+                return (f"{said}. Set 'Distance per count' to correct the "
+                        f"encoder counts.")
+            counts = max(0, int(round(s.delay_counts + fix)))
+            self.update_settings({"delay_counts": counts})
+            return (f"{said}; encoder counts now {counts}. Apply to the "
+                    f"camera and PLC, then run again to check.")
+        speed = self.reading.get("speed") or self.read_now().get("speed")
+        fix = timing.correction_ms(result.median_px, per_px,
+                                   timing.per_second(s, speed))
+        if fix is None:
+            return "No correction: the speed is unknown or zero."
+        self.update_settings({"offset_ms": round(s.offset_ms + fix, 3)})
+        return (f"{said}; offset now {self.settings.offset_ms:+.3f} ms. "
+                f"Apply the delay, then run again to check.")
+
+    def nudge(self, later: bool) -> str:
+        """Move the picture earlier or later by the nudge step (the
+        calibration offset), for any delay. In wire mode the camera's
+        delay is set again at once."""
+        s = self.settings
+        step = s.nudge_ms if later else -s.nudge_ms
+        why = self.update_settings({"offset_ms": round(s.offset_ms + step,
+                                                       3)})
+        text = (f"Offset now {self.settings.offset_ms:+.3f} ms "
+                f"({'later' if later else 'earlier'} by {s.nudge_ms:g} ms).")
+        if why:
+            text += f" Not kept in the project: {why}."
+        if (self.settings.mode == timing.MODE_WIRE and self.ctx is not None
+                and self.ctx.active_camera()):
+            text += " " + self.apply_delay(quiet=True)
+        elif self.settings.mode == timing.MODE_WIRE:
+            text += " Apply the delay to the camera when one is connected."
+        return self._said(text, True)
 
     # -- who triggers the camera: the PLC's timer or the computer -----------
     def set_timer(self, timer_on: bool) -> str:
@@ -823,7 +994,7 @@ class PlcPlugin:
                 pass
         return fr.summary()
 
-    # -- run hooks: the missed-bottle check ----------------------------------
+    # -- run hooks: the missed-event check -----------------------------------
     def _count_now(self) -> Optional[int]:
         if not self._set_up():
             return None
@@ -989,7 +1160,7 @@ class PlcPlugin:
     def on_run_finished(self, run: api.RunInfo) -> Optional[Dict[str, Any]]:
         fan = self._stop_fan()
         exposure = self._exposure_block(run)
-        out = self._bottle_block(run)
+        out = self._event_block(run)
         if exposure is not None:
             out = dict(out or {})
             out["exposure"] = exposure
@@ -1000,19 +1171,37 @@ class PlcPlugin:
             out["fan"] = fan
         return out
 
-    def _bottle_block(self, run: api.RunInfo) -> Optional[Dict[str, Any]]:
+    def _event_block(self, run: api.RunInfo) -> Optional[Dict[str, Any]]:
         start = self._run_start
         if not start or start.get("run") != run.run:
             return None
         self._run_start = {}
-        if start.get("count") is None:
-            return {"words": "the PLC's count could not be read at Start"}
-        end = self._count_now()
-        bottles = None if end is None else timing.count_step(
-            start["count"], end, limit=65535)
         source = next((s for s in self.sources_made[start["made"]:]
                        if s.bottles or s.fired), None)
         triggers = source.fired if source is not None else None
+        counted = self.settings.trigger == timing.TRIG_COUNT
+        if not counted and source is not None:
+            # network mode on a bit, a value or a timer: the events the
+            # source saw (the count register may count something else)
+            events: Optional[int] = source.bottles
+        elif start.get("count") is not None:
+            end = self._count_now()
+            events = None if end is None else timing.count_step(
+                start["count"], end, limit=65535)
+            if events is not None and counted and \
+                    self.settings.every_nth > 1:
+                # the count is of every event; only every Nth is pictured
+                events = events // self.settings.every_nth
+        elif source is not None:
+            # the count could not be read: the events the source saw
+            events = source.bottles
+        elif counted:
+            return {"words": "the PLC's count could not be read at Start"}
+        else:
+            return {"words": f"nothing to check against: in wire mode with "
+                             f"\"{self.settings.trigger}\", have the ladder "
+                             f"add 1 to {self.settings.count_register} per "
+                             f"picture"}
         frames: Dict[str, Optional[int]] = {}
         per = 1
         for cam in run.cameras:
@@ -1025,8 +1214,11 @@ class PlcPlugin:
             except Exception:                             # noqa: BLE001
                 pass
         presses = self.presses - int(start.get("presses") or 0)
-        out = timing.bottle_check(bottles, triggers, frames, per, presses)
+        out = timing.event_check(events, triggers, frames, per, presses,
+                                 self.settings.item)
         out["mode"] = self.settings.mode
+        out["trigger"] = timing.describe_trigger(self.settings)
+        out["delay_kind"] = self.settings.delay_kind
         out["speed_mm_s"] = {"start": start.get("speed"),
                              "end": self.reading.get("speed")}
         out["delay_us"] = timing.camera_delay_us(self.settings,

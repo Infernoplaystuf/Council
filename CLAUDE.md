@@ -260,9 +260,14 @@ same list.
   `docs/handoff/typhon_evk_raw_only_2026-11-17.md`.
 - The PLC trigger plugin (`typhon_plugins/plc/`: a Do-More PLC over Modbus
   TCP or Modbus RTU on a serial port (`council_core/serial_port.py`,
-  pyserial optional), wire mode setting the camera's TriggerDelay from the belt speed,
-  network mode firing from the PLC's bottle count, auto-calibration, the
-  missed-bottle check, the simulated PLC; the Do-More Designer set-up;
+  pyserial optional), for any setup since 2026-12-11: triggers (a count, a
+  bit of a coil / input / register, a register's value, a timer while a bit
+  is on; every Nth), delays (none, a time, a distance at a speed in mm,
+  inches or degrees at rpm, encoder counts), the user's own word for what
+  is pictured; wire mode setting the camera's TriggerDelay, network mode
+  firing from what it watches, Centre the object, the missed-event check
+  (old settings and the `bottles` key kept), the simulated PLC; the
+  Do-More Designer set-up;
   the fan-blade strobe lock with no sensor, `council_core/blade_phase.py`,
   the PLC timer switch MHR5, and exposure from the PLC per camera: one
   picture per pulse, TriggerWidth (A) or start / stop counts MHR6 / MHR7

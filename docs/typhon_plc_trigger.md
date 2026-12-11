@@ -1,10 +1,28 @@
-# PLC trigger (Do-More): taking a picture of every bottle
+# PLC trigger (Do-More): a picture on any PLC event
 
 The **PLC trigger (Do-More)** plugin connects Typhon to an AutomationDirect
-Do-More PLC (BRX, H2-DM1E or T1H-DM1E, programmed in Do-More Designer). A
-photo-eye on the conveyor tells the PLC when a bottle passes. The plugin
-makes sure the camera takes the picture when the bottle is in the middle of
-the view, allowing for the belt speed and the delays along the way.
+Do-More PLC (BRX, H2-DM1E or T1H-DM1E, programmed in Do-More Designer). The
+PLC says when something happens: a part passes a sensor, a bit turns on, a
+step number changes, a fan is running. The plugin makes sure the camera
+takes the picture at the right moment after it, allowing for the delays
+along the way.
+
+It was written first for bottles on a conveyor. Since 11 December 2026 it
+works for any setup (Andy: "it should not work solely for bottles on a
+belt"). You pick:
+
+- **What triggers a picture**: a count going up, a bit turning on or off, a
+  register changing or crossing a value, or a timer while a bit is on; and
+  optionally only every Nth event (section 2.1);
+- **The delay before the picture**: none, a time, a distance at a speed
+  (mm, inches, or degrees at rpm), or encoder counts (section 2.2);
+- **What you are picturing**: one word (part, bottle, blade, layer,
+  sample) that every message and the run check use.
+
+A project saved before then opens exactly as it was: the trigger is "A
+count goes up" and the delay "Distance at a speed" in mm, and every old
+setting keeps its name and meaning. The bottle example below is one
+worked example of many (section 2.3 has three).
 
 It is a built-in plugin that is **off** in a new project. To turn it on, open
 **Plugins…** in Typhon (plugins) (the Council makes that project in its
@@ -25,14 +43,15 @@ stop signal), see section 10 (exposure from the PLC).
 
 | | **Wire** (recommended) | **Network** |
 |---|---|---|
-| What fires the camera | A PLC output wired to the camera's trigger input (a Basler `Line1`, or `CxpTrigger0` through the frame grabber) | Typhon, by software trigger, when the PLC's bottle count goes up |
+| What fires the camera | A PLC output wired to the camera's trigger input (a Basler `Line1`, or `CxpTrigger0` through the frame grabber) | Typhon, by software trigger, when it sees the event on the PLC |
 | Timing | Microseconds: the camera waits its own **TriggerDelay** | A few milliseconds of spread (one poll plus Windows scheduling) |
 | Wiring | One output to the camera or grabber | None; just Ethernet or a serial cable |
-| Good for | Production, fast belts | Slow belts, bench tests, trying things out |
+| Who decides it is an event | The ladder (its rungs fire the output, 3.3 to 3.7) | Typhon, from the register or bit it watches |
+| Good for | Production, fast motion | Slow processes, bench tests, trying things out |
 | Typhon's Triggering window | Mode **Triggered: exact**, Trigger from **Line1** / **CxpTrigger0** | Trigger from **PLC (network)**, mode exact, snapshot or record |
 
-Both modes read the bottle count and the belt speed over one of two
-connections. The window's **Connection** box picks it:
+Both modes read the PLC over one of two connections. The window's
+**Connection** box picks it:
 
 - **Ethernet (Modbus TCP)**: the default. It is fast, with a reply in about
   1 ms, and needs nothing installed.
@@ -45,46 +64,104 @@ connections. The window's **Connection** box picks it:
   **pyserial** in the Python that Typhon runs under (`pip install pyserial`).
   Typhon never installs it; without it the window says what to install.
 
-The window's **Mode** box picks wire or network mode. The **PLC (network)** source appears under
-Trigger from only in network mode.
+The window's **Mode** box picks wire or network mode. The **PLC (network)**
+source appears under Trigger from only in network mode.
 
-A third wiring also works in wire mode: wire the photo-eye **straight to the
-camera's input** and let the PLC only count bottles. That removes the PLC's
-scan time from the latency.
+In wire mode the ladder decides what an event is, so the **Trigger** box
+there says which rungs you use (3.3 to 3.7) and what the run check counts.
+A third wiring also works in wire mode: wire the sensor **straight to the
+camera's input** and let the PLC only count. That removes the PLC's scan
+time from the latency.
 
 ---
 
-## 2. How the timing is worked out
+## 2. What triggers a picture, and when
+
+### 2.1 Triggers
+
+| Trigger | Settings | An event is |
+|---|---|---|
+| **A count goes up** (the old one) | **Count register** (`MHR1`) | each 1 the ladder adds (wraps past 65535; a reset or a jump of over 1,000 is ignored) |
+| **A bit turns on or off** | **Bit**: a coil `MC1` (Modbus `00001`), a discrete input `MI1` (`10001`), or one bit of a register `MHR8:3` (bit 0 is the lowest); and **Turns on / Turns off / Either** | each such edge |
+| **A register changes or crosses a value** | **Register** (`MHR8`), **Changes / Becomes equal to / Goes above / Goes below**, and the value | each change, or each time it reaches or crosses the value (not while it stays there) |
+| **A timer while a bit is on** | **Bit** and **Every** (ms) | one picture when the bit turns on (after the delay), then one every period, until the bit turns off |
+
+**Only every Nth** (1 by default) keeps only every Nth event: 10 pictures
+every 10th part, 5 every 5th revolution. In network mode Typhon divides. In
+wire mode the ladder does (3.6); type a holding register in **Nth register
+(wire)** and **Apply delay to camera** writes N there for it.
+
+The **Count register** stays useful with the other triggers: if the ladder
+adds 1 to it per picture, the run check (6) counts against it in wire mode.
+
+Typhon reads a coil or input with Modbus functions 1 and 2, and a register
+bit by reading the register. Do-More's `X` inputs and `C` bits are not on
+Modbus by themselves: copy them into an `MC`, `MI` or `MHR` bit in the
+ladder (3.6).
+
+### 2.2 Delays
 
 ```
-travel        = photo-eye-to-view distance / belt speed
-camera delay  = travel - fixed latency + calibration offset      (wire)
-fire at       = crossing + travel - fixed latency + offset       (network)
+None                 wait = 0
+Time                 wait = the time typed
+Distance at a speed  wait = distance / speed       (degrees: degrees / (6 x rpm))
+Encoder counts       the ladder (wire) or Typhon (network) waits until the
+                     encoder has gone up the counts typed
+
+camera delay  = wait - fixed latency + calibration offset      (wire)
+fire at       = event + wait - fixed latency + offset          (network)
 ```
 
-- **Photo-eye to view** is measured along the belt, from the photo-eye's
-  beam to the middle of the camera's view.
+- **Units** are mm (speed in mm/s), inches (in/s) or degrees (rpm). The
+  distance is from the sensor, or wherever the event happens, to the middle
+  of the camera's view, along the motion. For something that turns, it is
+  the angle from the event to where you want the picture: 36 degrees at
+  1,200 rpm is 5 ms.
+- The speed is **Fixed** or **From PLC register** (with its units per mm/s,
+  in/s or rpm: 10 when the PLC keeps tenths).
 - **Fixed latency** is the sum of the delays that don't depend on speed: the
   PLC's scan time, the output switching on, and the camera's own trigger
-  latency. Start at 0, or about 1 to 2 ms for a PLC in the loop, and let
-  calibration correct it.
-- **Calibration offset** is what auto-calibration adds. A positive value
-  fires later.
-- In **network mode**, Typhon only sees the count change when it next reads
-  it. It assumes the bottle crossed half a poll and half a network round trip
+  latency. Start at 0, or about 1 to 2 ms for a PLC in the loop.
+- **Calibration offset** is what **Centre the object** (5) or the
+  **Earlier** / **Later** buttons add. A positive value fires later.
+  **Earlier** and **Later** move it by the step beside them, for any delay,
+  and in wire mode set the camera's delay again at once.
+- In **network mode**, Typhon only sees an event when it next reads the PLC.
+  It assumes the event happened half a poll and half a network round trip
   earlier.
+- **Encoder counts**: in wire mode, **Apply delay to camera** writes the
+  counts to **Counts register (wire)** (`MHR10`) and the ladder fires the
+  output that many counts after the event (3.7); the camera's own delay is
+  then only latency and offset. In network mode Typhon reads the
+  **Encoder register (network)** (`MHR9`) every poll and fires once it has
+  gone up the counts (wrapping past 65535 is fine). The picture is then
+  in the same place at any speed.
 
 In wire mode, the window shows the delay needed and the delay the camera
 has. **Apply delay to camera** sets it on the camera shown in the main
-window (Typhon's `capture.delay_us`, which is the camera's **TriggerDelay**).
+window (Typhon's `capture.delay_us`, which is the camera's **TriggerDelay**)
+and writes the ladder's registers (counts, every Nth) when they are used.
 With **Keep the camera's delay matched** ticked, Typhon sets it again
-**between runs** whenever the speed changes. During a run the delay stays
-fixed, because the camera's trigger is armed. If the belt speed changes a lot
-during runs, see "Speed that changes during a run" below.
+**between runs** whenever the speed or the settings change. During a run
+the delay stays fixed, because the camera's trigger is armed.
 
 Cameras limit how long TriggerDelay can be (many Baslers allow up to 1 s).
 If the delay you need is longer, the camera clamps it and the window says
-what it took. In that case, move the photo-eye closer to the camera.
+what it took. In that case, move the sensor closer to the camera, or use
+encoder counts.
+
+### 2.3 Three examples
+
+| Setup | Trigger | Delay | Mode |
+|---|---|---|---|
+| Bottles on a conveyor, photo-eye 100 mm before the camera | A count goes up (`MHR1`) | Distance at a speed: 100 mm at the belt's mm/s (or encoder counts) | Wire |
+| Andy's fan rig: pictures every 100 ms while the fan runs | A timer while a bit is on (`MC1` = fan running) | None | Network (or the strobe lock, 9, for one blade in the same place) |
+| A step-by-step process: a picture when the recipe reaches step 4 | A register becomes equal to 4 (`MHR8`) | Time: 50 ms for things to settle | Network |
+
+The fan lock in section 9 is still the way to get the same blade in the
+same spot with no sensor. If the fan ever gets a once-per-turn mark wired
+to the PLC, "A bit turns on" with "Distance at a speed" in degrees at the
+fan's rpm puts the picture at any angle after the mark.
 
 ---
 
@@ -103,7 +180,9 @@ versions.
 
 Do-More's Modbus server shows its **MHR** block as holding registers:
 `MHR1` is Modbus `40001`, `MHR2` is `40002`, and so on. Its **MIR** block
-shows as input registers: `MIR1` is `30001`. Typhon accepts either spelling.
+shows as input registers (`MIR1` is `30001`), its **MC** block as coils
+(`MC1` is `00001`) and its **MI** block as discrete inputs (`MI1` is
+`10001`). Typhon accepts either spelling.
 
 ### 3.1b Or: turn on Modbus RTU on the serial port
 
@@ -122,8 +201,8 @@ For **Connection: Serial (Modbus RTU)**:
 4. In Typhon, pick the PC's port under **Serial port** (`COM3` and so on).
    A USB adapter appears as a COM port once its driver is installed.
 
-The serial port serves the same MHR/MIR blocks as Ethernet, so 3.2 to 3.5
-are the same either way. Menus and names can differ a little between
+The serial port serves the same MHR/MIR/MC/MI blocks as Ethernet, so 3.2 to
+3.7 are the same either way. Menus and names can differ a little between
 Do-More models and Designer versions. Check against your PLC's serial port
 settings.
 
@@ -131,20 +210,26 @@ settings.
 
 | Register (default) | What the ladder keeps there | Typhon setting |
 |---|---|---|
-| `MHR1` | Bottle count: add 1 per bottle (wrapping past 65535 is fine) | **Bottle count** |
-| `MHR2` | Belt speed in mm/s (or tenths: set **units per mm/s** to 10) | **Speed register** (when **Belt speed** is *From PLC register*) |
+| `MHR1` | Event count: add 1 per event (wrapping past 65535 is fine) | **Count register** |
+| `MHR2` | Speed in mm/s, in/s or rpm (or tenths: set **units per …** to 10) | **Speed register** (when **Speed** is *From PLC register*) |
 | `MHR3` | Fire request: Typhon writes 1, the ladder pulses the camera and writes 0 back (3.4b) | **Fire request** |
 | `MHR4` | Presses the ladder took (optional, for your own records) | none |
 | `MHR5` | Timer switch: 0 = the PLC's timer triggers the camera, 1 = the timer is off and the computer triggers it (section 9.4) | **Timer switch** |
+| `MHR6`, `MHR7` | Exposure start / stop counts (section 10) | in Exposure from the PLC |
+| `MHR8` | A value to watch: a step number, a layer, a temperature | **Register** (trigger "A register changes or crosses a value") |
+| `MHR9` | The encoder's count (network mode) | **Encoder register (network)** |
+| `MHR10` | Typhon writes the encoder counts here (wire mode) | **Counts register (wire)** |
+| `MC1` | A bit to watch: a sensor, "fan running", "step done" | **Bit** |
 
-If the belt always runs at one speed, choose **Belt speed: Fixed**, type in
-the speed, and leave `MHR2` out of the ladder.
+Only the registers your trigger and delay use need to be in the ladder. If
+the speed never changes, choose **Speed: Fixed**, type it in, and leave
+`MHR2` out.
 
-### 3.3 Ladder: count bottles (both modes)
+### 3.3 Ladder: count events (count trigger, both modes)
 
 ```
-Rung 1   STRPD X0                 (photo-eye: on its rising edge)
-         INC   MHR1               (one more bottle)
+Rung 1   STRPD X0                 (the sensor: on its rising edge)
+         INC   MHR1               (one more event)
 ```
 
 ### 3.4 Ladder: fire the camera (wire mode only)
@@ -154,7 +239,7 @@ milliseconds and bounces. Give the camera a clean pulse of a few
 milliseconds:
 
 ```
-Rung 2   STRPD X0                 SET Y0          (output on at the bottle)
+Rung 2   STRPD X0                 SET Y0          (output on at the event)
 Rung 3   STR   Y0                 TMR T0  5 ms    (time the pulse)
 Rung 4   STR   T0.Done            RST Y0          (output off)
 ```
@@ -165,6 +250,9 @@ the camera's or grabber's manual for the voltage and polarity it needs. Set
 the edge (**RisingEdge**) and, if the line is noisy, a debounce in Typhon's
 Triggering window.
 
+For the other triggers in wire mode, replace `STRPD X0` on rung 2 with the
+event's own contact (3.6).
+
 ### 3.4b Ladder: let Typhon fire the camera through the PLC
 
 The window's **Fire camera via PLC** button lets the GUI take a picture
@@ -172,7 +260,7 @@ during a run that is triggered from the PLC's wire. A Basler camera listens
 to one trigger source at a time. While it is set to **CxpTrigger0** or
 **Line1** for the PLC, it ignores Typhon's software trigger, so the GUI asks
 the PLC to pulse the same output instead. The picture goes down the same
-wire, with the same trigger delay as a bottle.
+wire, with the same trigger delay as any other event.
 
 ```
 Rung 5   STR   MHR3 <> 0          SET  Y0         (Typhon asked: output on)
@@ -180,21 +268,60 @@ Rung 5   STR   MHR3 <> 0          SET  Y0         (Typhon asked: output on)
                                   MOVE 0 -> MHR3  (request taken)
 ```
 
-`Y0` is turned off again by rungs 3 and 4, as for a bottle. Use a compare
+`Y0` is turned off again by rungs 3 and 4, as for an event. Use a compare
 contact for `MHR3 <> 0`, with all three instructions on that one rung. The press reaches
 the camera about one PLC scan after Typhon's write, so allow 1 to 3 ms over
 Ethernet and a few ms more over serial. The camera's trigger delay applies to every
-pulse on its line, so a press waits the same delay as a bottle.
+pulse on its line, so a press waits the same delay as an event.
 
 If the button says *the last press was still waiting*, `MHR3` was still 1
 from the press before, which means the fire rung isn't in the ladder or the
 PLC isn't running.
 
-### 3.5 Belt speed (optional)
+### 3.5 Speed (optional)
 
-If there is an encoder, have the PLC turn its count rate into mm/s and keep
-it in `MHR2`. On a BRX, use its high-speed counter's rate, times mm per
-count. Without an encoder, use **Belt speed: Fixed**.
+If there is an encoder, have the PLC turn its count rate into mm/s (or
+in/s, or rpm) and keep it in `MHR2`. On a BRX, use its high-speed counter's
+rate, times the distance per count. Without one, use **Speed: Fixed**.
+
+### 3.6 Ladder: the other triggers
+
+Copy what Typhon should watch into the Modbus blocks once a scan:
+
+```
+Rung 6   STR   X1                 OUT  MC1        (a sensor or "fan running" as a coil)
+Rung 7   STR   ST1                MOVE D10 -> MHR8  (a step number to watch)
+```
+
+For **wire mode**, the same contacts fire the output instead of `STRPD X0`
+on rung 2: `STRPD X1` (turns on), `STRND X1` (turns off), a compare
+`D10 == 4` with a one-shot (becomes equal), or a timer that runs while
+`X1` is on (a timer while a bit is on). **Every Nth** in wire mode is a
+counter: count the events, fire on `CT0.Done` with the preset from the
+**Nth register**, and reset it.
+
+```
+Rung 8   STRPD X1                 CNT  CT0  MHR11   (every Nth: the preset Typhon writes)
+Rung 9   STR   CT0.Done           SET  Y0
+                                  RST  CT0
+```
+
+### 3.7 Ladder: an encoder-count delay (wire mode)
+
+Typhon writes the counts to `MHR10`. At the event, note the encoder's count;
+fire when it has gone that far:
+
+```
+Rung 10  STRPD X0                 MATH D20 = CT10.Acc + MHR10   (where to fire)
+                                  SET  C20                      (waiting)
+Rung 11  STR   C20  AND CT10.Acc >= D20
+                                  SET  Y0   RST C20
+```
+
+`CT10` here is the high-speed counter the encoder is wired to (a BRX's
+`HSIO` counter). For network mode, have the ladder copy that counter into
+`MHR9` instead (`MOVE CT10.Acc -> MHR9`, its low 16 bits), and Typhon does
+the waiting. Names differ between Do-More models: check your counter's.
 
 ---
 
@@ -203,71 +330,81 @@ count. Without an encoder, use **Belt speed: Fixed**.
 1. In the plugin's window, pick the **Connection**. For Ethernet, type the
    PLC's **Address**. For serial, pick the **Serial port** and match its
    baud, parity, stop bits and station to the PLC's. Then pick the **Mode**,
-   and fill in **Photo-eye to view**, **Belt speed** and the registers.
-2. Press **Test connection**. It should say *The PLC answered* with the
-   count and speed.
+   type **What you are picturing**, and fill in **What triggers a
+   picture** and **Delay before the picture**.
+2. Press **Test connection**. It should say *The PLC answered* with what it
+   watches (the count, or the bit or register and its value) and the speed.
 3. **Wire mode:** in the Triggering window, choose **Triggered: exact** from
    **Line1** (or **CxpTrigger0**), then press **Apply delay to camera**.
    **Network mode:** choose Trigger from **PLC (network)**.
-4. Start a run, let a few bottles through, and press Stop.
+4. Start a run, let a few events happen, and press Stop.
 
 To try it without hardware, tick **Use a simulated PLC**. It answers on
-either connection; on serial it stands in for the port at 115200 baud. A pretend PLC and
-belt run on this PC at the fixed speed you typed, one bottle per 200 mm.
+either connection; on serial it stands in for the port at 115200 baud. A
+pretend PLC and conveyor run on this PC at the fixed speed you typed,
+adding 1 to the count register every 200 mm. Its coils, inputs and other
+registers are all there, at 0.
 
 ---
 
-## 5. Auto-calibrate
+## 5. Centre the object
 
-After a short run with bottles in the pictures:
+After a short run with the object in the pictures:
 
-1. Set **View along belt**: how many mm of belt one picture spans along
-   the belt's direction. Set **Bottles move** to the belt's direction in the
-   picture.
-2. Press **Calibrate from newest pictures**. Typhon finds the bottle in the
-   newest pictures (10 by default) by its edges. It measures how far the
-   bottle sits from the middle and turns that into milliseconds at the belt
-   speed. It then corrects **Calibration offset**.
-3. Press **Apply delay to camera** (wire mode), run again, and calibrate
-   again if needed. Each pass should bring the bottles closer to the middle.
+1. Set **View along the motion**: how far one picture spans along the
+   direction of travel, in the delay's units. Set **Moves** to that
+   direction in the picture.
+2. Press **Centre the object**. Typhon finds the object in the newest
+   pictures (10 by default) by its edges. It measures how far the object
+   sits from the middle and corrects the delay by that much: the
+   **Calibration offset** at the speed for a distance delay, or the
+   **Encoder counts** for a counts delay (fill in **Distance per count**).
+3. Press **Apply delay to camera** (wire mode), run again, and centre again
+   if needed. Each pass should bring the object closer to the middle.
 
-Calibration works best on a plain belt. A picture where no bottle stands out
-is skipped, and the result says so. You can always type the offset by hand.
+Centring works for something that moves in a straight line past a plain
+background. A picture where nothing stands out is skipped, and the result
+says so. For a time delay, or degrees, use **Earlier** and **Later**
+instead. You can always type the offset by hand.
 
 ---
 
-## 6. The missed-bottle check
+## 6. The missed-event check
 
-When the plugin is on and the PLC can be read, every run records the PLC's
-count at Start and again at the end. The run's end record
+When the plugin is on and the PLC can be read, every run counts the events
+during the run: from the count register (count at Start and at the end)
+with a count trigger, or in wire mode; and from what the network source saw
+with the other triggers in network mode. The run's end record
 (`<run>_run_end.json`, under `plugins` → `typhon.plc`) then holds:
 
-- `bottles`: how many bottles the PLC counted during the run;
+- `events`: how many events made a picture during the run (after every
+  Nth), and `bottles`: the same number, kept for anything that read older
+  runs;
+- `item`, `trigger` (in words, such as *MC3 turns on*) and `delay_kind`;
 - `presses`: how many **Fire camera via PLC** presses the PLC took during
   the run;
-- `frames_saved` per camera, and `missed` (frames short of (bottles +
+- `frames_saved` per camera, and `missed` (frames short of (events +
   presses) × frames per trigger);
 - in network mode, `network.triggers` (how many Typhon fired), `late`
-  (bottles fired late, after the time they were due) and `merged` (bottles
-  that arrived between two reads);
-- the speed at Start and at the end, and the delay that speed made.
+  (events fired after the time they were due) and `merged` (events that
+  came between two reads);
+- the speed at Start and at the end, and the delay that made.
 
-If any frames are short, the status line says so.
+If any frames are short, the status line says so, in your word ("cam1: 2
+frame(s) short of 30 blades").
 
 ---
 
 ## 7. Speed that changes during a run
 
-During a run, the camera's delay is fixed by the speed at Start. If the belt
-speeds up or slows down a lot during runs, you can:
+During a run, the camera's delay is fixed by the speed at Start. If the
+speed changes a lot during runs, you can:
 
 - use **network mode**, which reads the speed every quarter second and times
-  each bottle with it; or
-- keep the wire, and have the PLC delay its output by **encoder counts**
-  instead of time. Fire `Y0` a set number of counts after the photo-eye,
-  then set Typhon's distance to 0. The bottle is then always in the same
-  place whatever the speed. (Typhon doesn't write that count to the PLC yet.
-  It's a possible next step.)
+  each event with it; or
+- use the **Encoder counts** delay (2.2, 3.7): the PLC (wire) or Typhon
+  (network) waits a set number of encoder counts after the event, so the
+  object is in the same place whatever the speed.
 
 ---
 
@@ -281,17 +418,22 @@ speeds up or slows down a lot during runs, you can:
 | *no answer from the PLC on COM…* | The cable, or the baud, parity, stop bits or station number don't match the PLC's (3.1b). On RS-485, try swapping A and B. |
 | *a garbled reply on COM…* | Baud or parity mismatch, or noise on a long RS-485 line (terminate it). |
 | *the PLC refused: illegal function* | Modbus/TCP Server is not enabled (3.1). |
-| *the PLC refused: illegal data address* | That MHR/MIR isn't in the Modbus map. Check the register name. |
-| Bottle count never changes | The photo-eye input or the `INC` rung. Watch `MHR1` in Designer's Data View. |
+| *the PLC refused: illegal data address* | That MHR/MIR/MC/MI isn't in the Modbus map. Check the register name. |
+| The count (or the bit, or the register) never changes | The sensor input or its rung (3.3, 3.6). Watch it in Designer's Data View. |
+| *… must be a holding register* | The counts or Nth register must be an `MHR` (Typhon writes it). |
 | *camera has no setting called 'capture.delay_us'* | The camera shown has no hardware trigger delay (the simulated or an event camera). Show the Basler in the main window. |
-| Bottles are always off-centre by the same amount | Calibrate (5), or adjust **Fixed latency**. |
-| Bottles drift off-centre as the speed changes | Use *Belt speed: From PLC register*, and see 7. |
+| The object is always off-centre by the same amount | Centre the object (5), **Earlier** / **Later**, or adjust **Fixed latency**. |
+| The object drifts off-centre as the speed changes | Use *Speed: From PLC register*, or encoder counts (7). |
+| *nothing to check against …* | Wire mode on a bit, value or timer: have the ladder add 1 to the count register per picture, for the check. |
 
 The plugin's code is in `typhon_plugins/plc/` (`modbus.py` is the Modbus
-client, `timing.py` the sums and `simulator.py` the pretend PLC). The
-picture check is `council_core/bottle_position.py`, which the plugin reaches
-through `typhon_plugin_api.builtin` because it needs numpy and Pillow. Its tests are in
-`tests/test_typhon_plugins_plc.py`.
+client, `timing.py` the sums, the triggers (`EventWatch`) and the delays,
+and `simulator.py` the pretend PLC). The picture check is
+`council_core/bottle_position.py` (its name is older than the general
+trigger), which the plugin reaches through `typhon_plugin_api.builtin`
+because it needs numpy and Pillow. Its tests are in
+`tests/test_typhon_plugins_plc.py` and, for any setup,
+`tests/test_typhon_plugins_plc_general.py`.
 
 ---
 
