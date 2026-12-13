@@ -114,7 +114,7 @@ def headline_text(items: List[Dict[str, Any]]) -> str:
 
 TOOLS = {
     "history": "daily bars for one ticker: {\"tool\": \"history\", "
-               "\"ticker\": \"NVDA\", \"days\": 30} (days up to 60)",
+               "\"ticker\": \"AAPL\", \"days\": 30} (days up to 60)",
     "headlines": "recent headlines for one ticker: {\"tool\": \"headlines\", "
                  "\"ticker\": \"AAPL\"} (up to 10, last 7 days)",
     "compare": "a few tickers' stats side by side: {\"tool\": \"compare\", "

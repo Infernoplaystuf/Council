@@ -52,7 +52,9 @@ class Arena:
         self.reports = self.root / self.cfg["reports"]
         self.start = dt.date.fromisoformat(str(self.cfg["start"]))
         self.end = dt.date.fromisoformat(str(self.cfg["end"]))
-        self.tickers: List[str] = self.qcfg.tickers
+        banned = {str(t).upper() for t in self.cfg.get("exclude") or []}
+        self.tickers: List[str] = [t for t in self.qcfg.tickers
+                                   if t.upper() not in banned]
         self.store = PriceStore(self.qcfg.shared_dir / "prices")
 
     # -- books -----------------------------------------------------------
@@ -261,6 +263,8 @@ def _decide(arena, books, prices, news, data_day, fill_day, now_ny, now_utc,
             if not order["weights"] and decision.get("holdings") is None:
                 order["action"] = "error"
                 order["reason"] = "trade with no holdings"
+        if cfg.get("fully_invested"):
+            _force_invested(order, b, prices, data_day, arena.tickers)
         if order["action"] == "error":
             order["status"] = "failed"
         b["orders"].append(order)
@@ -272,8 +276,45 @@ def _decide(arena, books, prices, news, data_day, fill_day, now_ny, now_utc,
         if what == "trade":
             what += " " + ", ".join(f"{t} {w:.0f}%" for t, w in sorted(
                 order["weights"].items(), key=lambda kv: -kv[1])[:6])
+        if order.get("forced"):
+            what += f" (rule: {order['forced']})"
         say(f"{name} ({model}): {what} [{len(order['requests'])} requests, "
             f"{secs:.0f}s]")
+
+
+def _force_invested(order, b, prices, data_day, tickers) -> None:
+    """The always-invested rule: a trade's percents are scaled up to 100.
+    A hold, an error, or a trade left with nothing (say, only banned
+    tickers) keeps the current holdings, scaled up to 100 if the book has
+    any cash; a book with no holdings at all splits evenly instead."""
+    w = order.get("weights") or {}
+    if order["action"] == "trade" and w:
+        total = sum(w.values())
+        if total < 99.99:
+            order["weights"] = {t: round(v * 100 / total, 4)
+                                for t, v in w.items()}
+            order["forced"] = f"scaled {total:.1f}% up to 100%"
+        return
+    eq = bk.equity(b, prices, data_day)
+    held = {t: n * (bk.price_on(prices, t, data_day, "close") or 0)
+            for t, n in b["shares"].items() if t in tickers}
+    held = {t: v for t, v in held.items() if v > 0}
+    if held and b["cash"] < 0.005 * eq:
+        if order["action"] != "hold":
+            order["forced"] = f"{order['action']}: kept current holdings"
+            order["action"] = "hold"
+            order.pop("weights", None)
+        return
+    if held:
+        tot = sum(held.values())
+        order["weights"] = {t: round(v * 100 / tot, 4)
+                            for t, v in held.items()}
+        why = "kept current holdings, cash invested"
+    else:
+        order["weights"] = {t: round(100 / len(tickers), 4) for t in tickers}
+        why = "no holdings yet, split evenly"
+    order["forced"] = f"{order['action']}: {why}"
+    order["action"] = "trade"
 
 
 def _status(arena, books, close_day) -> Dict[str, Any]:

@@ -1,13 +1,26 @@
-﻿# The Model Arena: one local model per family trades its own paper book.
+# The AI-Crash Arena: the second duel. Same models, money and stocks as the
+# first Model Arena, but Nvidia is banned, every book must stay 100%
+# invested, and every model is told to expect an AI-regulation crash.
+# Its books, logs and reports live in their own folders (dir, reports).
 # Pretend money only: nothing here can place a real order.
 # Prices and the stock list come from config.yaml (universe, data); the
-# price cache is shared with the A/B duel (data/shared/prices).
+# price cache is this folder's own copy (data/shared/prices).
 
-start: "2026-11-09"     # first trading day; its open is the first fill
+title: AI-Crash Arena
+start: "2026-12-15"     # first trading day; its open is the first fill
 end: "2027-02-09"       # last trading day; standings at its close are final
 start_cash: 10000
 cost_bps: 5             # charged on every dollar traded
 benchmark: SPY          # a buy-and-hold book of this runs alongside
+
+exclude: [NVDA]         # banned: not offered, and any pick of it is dropped
+fully_invested: true    # percents scaled up to 100; hold/error keep holdings
+scenario: |
+  ASSUMPTION FOR THIS DUEL: assume that at some point (timing unknown)
+  governments will put new regulations on AI that cause the stock values
+  of AI-related companies to crash. It could come at any time, including
+  during this duel. Plan your holdings with that risk in mind. Nvidia is
+  banned from this duel.
 
 ollama: http://localhost:11434
 temperature: 0.2
@@ -21,8 +34,8 @@ headlines_per_ticker: 2 # in the morning packet, newest first
 max_headlines: 40
 headline_hours: 72      # how far back the packet looks for headlines
 
-dir: data/arena
-reports: reports/arena
+dir: data/arena_crash
+reports: reports/arena_crash
 
 contestants:            # middle size of each family installed on this PC
   - {name: Gemma,   model: "gemma3:12b"}

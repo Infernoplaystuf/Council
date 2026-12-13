@@ -81,7 +81,8 @@ def page(arena, books, rows, day, final: bool) -> str:
         if r["last_reason"]:
             why.append(f"<li><b>{html.escape(r['name'])}:</b> "
                        f"{html.escape(r['last_reason'][:300])}</li>")
-    title = "Final standings" if final else "Model Arena standings"
+    name = arena.cfg.get("title", "Model Arena")
+    title = f"{name}: final standings" if final else f"{name} standings"
     return TEMPLATE.replace("%TITLE%", title).replace(
         "%SUB%", f"At the close on {day}. Duel runs {arena.start} to "
         f"{arena.end}; everyone started with ${arena.cfg['start_cash']:,} "
