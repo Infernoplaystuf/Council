@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "example.brightness",
+  "short": "brightness",
+  "name": "Brightness over time (example)",
+  "version": "1.0.0",
+  "api": "1.1",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:Plugin",
+  "author": "The Council examples",
+  "description": "A post-processing plugin made from a plain Python script: the brightness of every picture of a run, as a CSV. The worked example of docs/typhon_camera_plugins.md section 11.1.",
+  "licence": "MIT",
+  "contributes": [
+    "panel",
+    "run_hooks"
+  ],
+  "network": "none"
+}

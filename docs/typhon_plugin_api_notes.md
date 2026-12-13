@@ -21,6 +21,18 @@
 > through the same loader. **Keep the guide and the example current with
 > any change to this code** (Andy, 9 November 2026).
 >
+> **1.1 (11 December 2026): the post-processing kit.**
+> `typhon_plugin_api/postprocess.py` (`ScriptPlugin`, `read_contract`,
+> `Recording`, `find_latest`, `output_folder`, `run_job`, `make_sample`, a
+> command line), `postprocess_child.py` (the child process, standard
+> library only, Python 3.8+) and `postprocess_panel.py` (the window).
+> A post-processing plugin is a third-party feature plugin whose
+> `plugin.py` subclasses `ScriptPlugin`; `check` runs its script on a
+> simulated recording and after a run. `has("kit.postprocess")`. Nothing in
+> the core changed: the kit uses `read_data`, `temp_dir`, `settings`,
+> `on`, `on_run_finished` and `council_core/child_proc.py`. The guide is
+> section 11.1 of `docs/typhon_camera_plugins.md`.
+>
 > The notes below are the record of 0.1 to 0.3 as they were written; where
 > they say "never loaded before stage P5" or "0.x", P5 has since happened.
 
