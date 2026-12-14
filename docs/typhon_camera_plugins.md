@@ -175,6 +175,20 @@ check, `python -m typhon_plugins.prophesee.evk_check`, changes each setting
 in turn and measures the event rate before and after. It is a pattern for
 proving that a camera's settings reach the hardware.
 
+It also switches the EVK4's **Trigger In** (`typhon_plugins/prophesee/
+layers.py`, 14 December 2026), so the edges of a layer signal are recorded
+in the .raw. It reaches two HAL facilities on the device it opened,
+`get_i_trigger_in()` (`enable`, `disable` and `is_enabled`, given the
+facility's `Channel.MAIN`, or 0) and `get_i_event_ext_trigger_decoder()`,
+where it adds a callback that only counts edges. A camera with neither
+records as before. The switch is in another small feature plugin,
+**EVK4 layers** (`typhon_plugins/evk_layers/`), which shares
+`layers.STATE` the same way and cuts a recording into layers afterwards
+(`builtin.event_layers()`, `council_core/event_layers.py`). The camera
+plugin's `on_run_finished` returns a `layer_signal` block, which shows how
+a camera plugin puts its own facts in the run's end record. The whole
+feature is described in `docs/typhon_evk_layers.md`.
+
 **Threads and time limits.** `activate`, `deactivate` and `discover` run on
 the UI thread, so keep them quick (`discover` may take a second or two).
 `record_fields` runs at Start, and Typhon stops waiting for it after 2 s.
@@ -528,6 +542,11 @@ The same folder, manifest, review and approval apply to:
   `STATE`, imported as `from ..prophesee import view`. Built-in plugins may
   share modules like this (Buffer and pick uses Triggering's gate wraps the
   same way). A plugin from someone else may not, and uses the API instead.
+  EVK4 layers (`typhon_plugins/evk_layers/`) is the same, with
+  `typhon_plugins/prophesee/layers.py`'s `STATE`. Its `on_run_finished`
+  queues the slow work, cutting the run's .raw into layers, on a thread of
+  its own and returns at once. That is the way to do slow work after a run,
+  inside the 2 s that a run hook has.
   The PLC trigger is a second wrapper (section 10 of its guide: exposure
   from the PLC, per camera). Wrappers chain in their owners' order, so
   Buffer and pick and the PLC can both watch the same run. Its "start /
