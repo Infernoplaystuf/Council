@@ -562,6 +562,16 @@ The same folder, manifest, review and approval apply to:
   camera with none gives `None`. A window's frames go to the saver thread
   one by one as they come (`Saver.put_call`), so they are written and added
   to the max and sum without the window being held in memory.
+  The built-in Layer defects (`typhon_plugins/layer_defects/`, guide
+  `docs/typhon_layer_defects.md`) is a panel, datasets and run-hooks
+  feature whose numpy, scipy and scikit-learn code is in
+  `council_core/layer_defects.py` and `layer_defects_model.py`, reached
+  through `typhon_plugin_api.builtin.layer_defects()`. It runs napari and
+  its long work as programs of their own (`council_core/
+  layer_defects_napari.py`, `layer_defects_worker.py`) through
+  `builtin.child_proc()`, so a GUI with another Qt binding and heavy CPU
+  work never run inside Typhon's process. `on_run_finished` only queues
+  work and returns.
   The built-in EVK4 view (`typhon_plugins/evk_view/`) is a panel that
   sets state another built-in reads: `typhon_plugins/prophesee/view.py`'s
   `STATE`, imported as `from ..prophesee import view`. Built-in plugins may

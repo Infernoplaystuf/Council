@@ -321,6 +321,13 @@ same list.
   set per machine, the baud rate an editable drop-down; Triggering's gate
   wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
   every frame): `docs/typhon_buffer_pick.md`.
+- The Layer defects plugin (`typhon_plugins/layer_defects/`: Peregrine-style
+  pixel annotation of print-layer pictures in napari, run as its own
+  program; classes, sets of masks, a random-forest pixel model trained
+  without pickle, Find defects with results beside each picture and
+  defects.csv, after each run, Check results, 3-D view; linked cameras
+  painting once on the build plate through each camera's homography;
+  `council_core/layer_defects*.py`): `docs/typhon_layer_defects.md`.
 - The Speech tab transcribing a video or audio file to Markdown or text
   (faster-whisper in a child process, GPU then CPU, saved beside the file,
   Download model on press): `docs/handoff/speech_transcribe_files_2026-11-20.md`.
