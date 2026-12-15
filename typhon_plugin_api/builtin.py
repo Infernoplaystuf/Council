@@ -136,6 +136,22 @@ def event_analysis() -> Any:
     return importlib.import_module("council_core.event_analysis")
 
 
+def layer_defects() -> Any:
+    """council_core.layer_defects: typhon.layer_defects' classes, masks,
+    links, plate warps and results (numpy, scipy, Pillow)."""
+    import importlib
+
+    return importlib.import_module("council_core.layer_defects")
+
+
+def child_proc() -> Any:
+    """council_core.child_proc: a child process run to its end, its whole
+    tree stopped on request (typhon.layer_defects' napari and worker)."""
+    import importlib
+
+    return importlib.import_module("council_core.child_proc")
+
+
 def __getattr__(name: str) -> Any:
     """The name as its module has it NOW — looked up at every use, never
     kept here, so the adapters reach exactly the code that stays in
