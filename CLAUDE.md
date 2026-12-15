@@ -304,6 +304,15 @@ same list.
   the coder model, testing, packaging, checking and installing it; an
   approved one a tick box in Export app…, `app_export.dropin_plugins`):
   `docs/typhon_camera_plugins.md` section 11.1.
+- The Basler homography plugin (`typhon_plugins/homography/`: a dot-grid
+  homography per camera, the corrected picture in its own window and, ticked,
+  in the main view / pop-outs / Multicam tiles through the display-only view
+  stage of `council_core/live_display.py`, raw pictures saved, each Start
+  writing `<build>/homography/<camera>_homography.json` for the saved
+  pictures plus `index.csv`; the frame tap the Basler and simulated plugins
+  attach, `typhon_plugins/homography/tap.py`; the maths and the batch
+  command `python -m council_core.homography`; the DREAM3D-NX filter
+  `tools/dream3d/TyphonHomography/`): `docs/typhon_homography.md`.
 - The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
   of a triggered run kept in memory, and the ones around each serial
   message saved, with a max frame and a 32-bit sum frame; or every frame

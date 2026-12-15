@@ -26,6 +26,8 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
 
+from ..homography import tap
+
 #: The settings groups a Basler describes (BaslerSettings, and the capture
 #: set-up's "Capture").
 GROUPS = ("Exposure", "Gain", "Frame rate", "Trigger", "Capture", "Image",
@@ -77,7 +79,13 @@ class BaslerPlugin:
         if getattr(info, "backend", "") != self.backend:
             raise api.CameraError(f"{getattr(info, 'label', info)} is not a "
                                   f"Basler camera")
-        return self._backend().open(info)
+        device = self._backend().open(info)
+        # The homography plugin's frame tap (typhon_plugins/homography/
+        # tap.py): read() hands back the very frame, unchanged; nothing
+        # saved changes. Never in the way: a camera that cannot be tapped
+        # opens as before.
+        tap.attach(device)
+        return device
 
     def capabilities(self, device: Any) -> FrozenSet[str]:
         """What the opened camera says of itself, and what it confirms of

@@ -107,10 +107,17 @@ _REEXPORTS: Dict[str, Tuple[str, str]] = {
     # (council_core/event_layers.py, 14 December 2026): numpy, OpenCV and
     # the SDK; event_layers() below hands the plugin the whole module
     "split_layers": ("council_core.event_layers", "split_recording"),
+    # the Basler homography plugin (council_core/homography.py and the
+    # display-only view stages of council_core/live_display.py, 14
+    # December 2026): numpy and OpenCV, which a plugin's folder may not
+    # import; homography() below hands the plugin the whole module
+    "homography_missing": ("council_core.homography", "missing"),
+    "add_view_stage": ("council_core.live_display", "add_view_stage"),
+    "remove_view_stage": ("council_core.live_display", "remove_view_stage"),
 }
 
 __all__ = sorted([*_REEXPORTS, "classifier_library", "classifier_picker",
-                  "event_analysis", "event_layers"])
+                  "event_analysis", "event_layers", "homography"])
 
 
 def classifier_library() -> Any:
@@ -147,6 +154,15 @@ def event_layers() -> Any:
     import importlib
 
     return importlib.import_module("council_core.event_layers")
+
+
+def homography() -> Any:
+    """council_core.homography: the dot-grid homography, the corrected
+    picture, the build's homography files and the warp that
+    typhon.homography (and its Dream3D filter) use."""
+    import importlib
+
+    return importlib.import_module("council_core.homography")
 
 
 def __getattr__(name: str) -> Any:
