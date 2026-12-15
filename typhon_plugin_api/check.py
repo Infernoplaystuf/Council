@@ -34,6 +34,12 @@ What it checks:
     its script follows the contract, runs in a child process on a 5-frame
     simulated recording writing only into its own output folder, and runs
     after a 3-frame recording with "Run after each recording" on;
+  * a TRIGGER-SCRIPT plugin (typhon_plugin_api.trigger_script.
+    TriggerScriptPlugin): its script follows the trigger contract; it runs
+    for 3 s in a child process with no camera (simulated pictures for
+    look()) and returns within a second of Stop; and a Triggered: snapshot
+    run on the simulated camera from its source starts, stops and gets its
+    end-record block;
   * its own tests/, when the folder has them.
 
 Exit status 0 when nothing failed, 1 otherwise.
@@ -374,6 +380,95 @@ def postprocess_checks(report: Report, fake: Any, m: Any,
 
 
 # ======================================================================
+# A trigger-script plugin (a script; typhon_plugin_api.trigger_script)
+# ======================================================================
+#: How long the check runs a trigger script with no camera.
+TRIGGER_TEST_SECONDS = 3.0
+
+
+def source_checks(report: Report, fake: Any, m: Any) -> None:
+    from typhon_plugin_api import trigger_script as ts
+
+    plugin = fake.instance(m.id)
+    if not isinstance(plugin, ts.TriggerScriptPlugin):
+        report.add(SKIP, "a source plugin of your own making",
+                   "drive it from your own tests/ (see "
+                   "tests/test_typhon_plugins_trigger_sources.py)")
+        return
+
+    def contract() -> str:
+        c = plugin.contract
+        assert c.ok, "; ".join(c.problems)
+        assert "run_hooks" in m.contributes and "panel" in m.contributes, \
+            "a trigger-script plugin contributes \"panel\" and " \
+            "\"run_hooks\" (its window and its run file)"
+        assert plugin.fires_ending in m.files, \
+            f"its plugin.json's \"files\" holds {plugin.fires_ending!r}"
+        what = " and ".join(w for w, on in (("watch", c.has_watch),
+                                             ("look", c.has_look)) if on)
+        return (f"{c.name}: \"{c.source}\" under Trigger from, {what}, "
+                f"{len(c.fields)} setting(s), needs "
+                f"{', '.join(c.needs) or 'nothing'}")
+    if report.check("its script follows the trigger-script contract",
+                    contract) is None:
+        return
+    missing, said = ts.pp.check_needs(plugin.python(),
+                                      plugin.contract.needs)
+    if missing:
+        report.add(SKIP, "its script in a child process",
+                   f"{', '.join(missing)} not installed in "
+                   f"{plugin.python()} ({said})")
+        return
+
+    def alone() -> str:
+        with tempfile.TemporaryDirectory(prefix="ts_check_") as tmp:
+            result = ts.run_test(plugin.script, plugin.contract,
+                                 plugin.python(), plugin.values(),
+                                 Path(tmp), seconds=TRIGGER_TEST_SECONDS,
+                                 network=plugin.network)
+        assert not result.error, result.error + "\n" + "\n".join(
+            result.lines[-20:])
+        assert result.ended_in_time, (
+            "it did not return within 1 s of Stop: watch() must loop "
+            "while not stopping()")
+        return result.summary()
+    report.check(f"its script for {TRIGGER_TEST_SECONDS:.0f} s with no "
+                 f"camera, then Stop (a child process)", alone)
+
+    def a_run() -> str:
+        from council_core import triggered as tg
+        fake.connect("frame")
+        fake.set(tg.MODE_KEY, tg.MODE_SNAPSHOT)
+        fake.set(tg.SOURCE_KEY, plugin.contract.source)
+        try:
+            started = fake.start()
+        except RuntimeError as exc:
+            words = str(exc)
+            assert plugin.contract.source in words and \
+                plugin.contract.has_check, f"Start was refused: {words}"
+            return (f"Start was refused by its check() with its default "
+                    f"settings, in words: {words[:200]}")
+        try:
+            time.sleep(1.0)
+        finally:
+            fake.stop()
+        run = started["run"]
+        end = fake.runs / f"{run}_run_end.json"
+        deadline = time.monotonic() + 10
+        while not end.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        doc = json.loads(end.read_text(encoding="utf-8"))
+        block = (doc.get("plugins") or {}).get(m.id)
+        assert block, f"no block of its own in the end record: {doc}"
+        assert m.id not in fake.faults, \
+            f"it was switched off: {fake.faults[m.id].reason}"
+        return (f"fired {block.get('fired')}, error "
+                f"{block.get('error') or 'none'}")
+    report.check("a Triggered: snapshot run from its source (simulated "
+                 "camera)", a_run)
+
+
+# ======================================================================
 # The whole check
 # ======================================================================
 def run_check(folder: Any, *, own_tests: bool = True,
@@ -424,6 +519,8 @@ def run_check(folder: Any, *, own_tests: bool = True,
                     camera_checks(report, fake, m)
                 elif m.kind == "feature":
                     feature_checks(report, fake, m)
+                elif m.kind == "source":
+                    source_checks(report, fake, m)
         finally:
             fake.close()
 

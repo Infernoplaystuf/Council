@@ -61,8 +61,9 @@ MAX_MANIFEST_BYTES = 64 * 1024
 #: so reading a manifest imports nothing else). Frozen as 1.0 at stage P5
 #: (9 November 2026): from now on an addition raises the minor number and a
 #: removal or change raises the major (design 3.2). 1.1 (11 December 2026):
-#: the post-processing kit, typhon_plugin_api.postprocess.
-API_VERSION = "1.1"
+#: the post-processing kit, typhon_plugin_api.postprocess. 1.2 (15 December
+#: 2026): the trigger-script kit, typhon_plugin_api.trigger_script.
+API_VERSION = "1.2"
 
 #: Ids: reverse-domain, lower case, at least one dot ("acme.thermal").
 ID_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$")

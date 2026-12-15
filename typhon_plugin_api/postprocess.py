@@ -275,18 +275,56 @@ def _texts(node: Optional[ast.AST], what: str) -> Tuple[str, ...]:
     return tuple(out)
 
 
-def read_contract(source: Any, filename: str = "script.py") -> Contract:
-    """The contract of a script, from its text (bytes or str); never
-    imports it. Problems are listed, not raised."""
+@dataclass
+class Parts:
+    """What every script kit reads the same way (read_parts): the parsed
+    tree (None when it is not Python), its name and description, its
+    top-level assignments, its settings and NEEDS, and the problems."""
+    tree: Optional[ast.Module]
+    name: str
+    description: str = ""
+    names: Dict[str, ast.AST] = field(default_factory=dict)
+    fields: List[Field] = field(default_factory=list)
+    needs: Tuple[str, ...] = ()
+    problems: List[str] = field(default_factory=list)
+
+    def function(self, name: str) -> Optional[ast.AST]:
+        """The top-level def `name`, or None."""
+        if self.tree is None:
+            return None
+        return next((n for n in self.tree.body if isinstance(
+            n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name),
+            None)
+
+    def takes(self, name: str, count: int, words: str) -> Optional[bool]:
+        """None when there is no def `name`; else True, or False with the
+        problem added: it must be a plain def taking `count` positional
+        arguments or more (`words` says which)."""
+        fn = self.function(name)
+        if fn is None:
+            return None
+        if isinstance(fn, ast.AsyncFunctionDef):
+            self.problems.append(f"{name} is a plain def, not async def")
+            return False
+        a = fn.args
+        if len(a.posonlyargs) + len(a.args) < count and a.vararg is None:
+            self.problems.append(f"{name} takes {words}")
+            return False
+        return True
+
+
+def read_parts(source: Any, filename: str = "script.py") -> Parts:
+    """The parts every kind of script shares, from its text (bytes or str);
+    never imports it."""
     if isinstance(source, bytes):
         source = source.decode("utf-8-sig", errors="replace")
     stem = Path(filename).stem.replace("_", " ").strip() or "script"
     try:
         tree = ast.parse(source, filename=filename)
     except SyntaxError as exc:
-        return Contract(stem.capitalize(), problems=(
+        return Parts(None, stem.capitalize(), problems=[
             f"line {exc.lineno}: the script is not valid Python "
-            f"({exc.msg})",))
+            f"({exc.msg})"])
     problems: List[str] = []
     doc = ast.get_docstring(tree) or ""
     lines = doc.strip().splitlines()
@@ -341,6 +379,17 @@ def read_contract(source: Any, filename: str = "script.py") -> Contract:
         needs = _texts(names.get("NEEDS"), "NEEDS")
     except ContractError as exc:
         problems.append(str(exc))
+    return Parts(tree, name, description, names, fields, needs, problems)
+
+
+def read_contract(source: Any, filename: str = "script.py") -> Contract:
+    """The contract of a script, from its text (bytes or str); never
+    imports it. Problems are listed, not raised."""
+    parts = read_parts(source, filename)
+    if parts.tree is None:
+        return Contract(parts.name, problems=tuple(parts.problems))
+    name, description, names = parts.name, parts.description, parts.names
+    fields, needs, problems = parts.fields, parts.needs, parts.problems
     kind = "any"
     if "INPUT" in names:
         ok, value = _const(names["INPUT"])
@@ -348,21 +397,12 @@ def read_contract(source: Any, filename: str = "script.py") -> Contract:
             kind = str(value)
         else:
             problems.append(f"INPUT is one of {', '.join(INPUTS)}")
-    process = next((n for n in tree.body if isinstance(
-        n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "process"),
-        None)
-    has_process = process is not None
-    if process is None:
+    has_process = parts.takes("process", 3, "(recording, output, "
+                              "settings), and report as a fourth if it "
+                              "wants it") is not None
+    if not has_process:
         problems.append("the script has no process(recording, output, "
                         "settings) function at its top level")
-    elif isinstance(process, ast.AsyncFunctionDef):
-        problems.append("process is a plain def, not async def")
-    else:
-        a = process.args
-        count = len(a.posonlyargs) + len(a.args)
-        if count < 3 and a.vararg is None:
-            problems.append("process takes (recording, output, settings), "
-                            "and report as a fourth if it wants it")
     return Contract(name=name, description=description, fields=tuple(fields),
                     needs=needs, input=kind, has_process=has_process,
                     problems=tuple(problems))

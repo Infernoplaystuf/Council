@@ -39,7 +39,97 @@ def _no_dialogs() -> bool:
     return bool(os.environ.get("COUNCIL_NO_DIALOGS"))
 
 
-class ScriptPanel(QWidget):
+class SettingsBoxes:
+    """The settings form drawn from a script's SETTINGS (a Contract's
+    fields): one box per setting, read back as plain values. Shared by
+    the post-processing and trigger-script windows; the class it is mixed
+    into is a QWidget with `contract` and `boxes`."""
+
+    contract: Any
+    boxes: Dict[str, Any]
+
+    def _box(self, f: Any, value: Any) -> QWidget:
+        if f.kind == "bool":
+            w: Any = QCheckBox(self)
+            w.setChecked(bool(value))
+        elif f.kind == "int":
+            w = QSpinBox(self)
+            w.setRange(-INT_RANGE, INT_RANGE)
+            w.setValue(int(value))
+        elif f.kind == "float":
+            w = QDoubleSpinBox(self)
+            w.setRange(-FLOAT_RANGE, FLOAT_RANGE)
+            w.setDecimals(6)
+            w.setValue(float(value))
+        elif f.kind == "choice":
+            w = QComboBox(self)
+            w.addItems(list(f.choices))
+            w.setCurrentText(str(value))
+        elif f.kind == "path":
+            w = QWidget(self)
+            row = QHBoxLayout(w)
+            row.setContentsMargins(0, 0, 0, 0)
+            edit = QLineEdit(str(value), w)
+            row.addWidget(edit, 1)
+            browse = QPushButton("Browse…", w)
+            browse.clicked.connect(lambda _=False, e=edit: self._pick_path(e))
+            row.addWidget(browse)
+            w.edit = edit                                 # type: ignore
+        else:
+            w = QLineEdit(str(value), self)
+        w.setObjectName(f"pp_set_{f.key}")
+        if f.help:
+            w.setToolTip(f.help)
+        self.boxes[f.key] = w
+        return w
+
+    def box_values(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        for f in self.contract.fields:
+            w = self.boxes.get(f.key)
+            if w is None:
+                continue
+            if f.kind == "bool":
+                out[f.key] = w.isChecked()
+            elif f.kind in ("int", "float"):
+                out[f.key] = w.value()
+            elif f.kind == "choice":
+                out[f.key] = w.currentText()
+            elif f.kind == "path":
+                out[f.key] = w.edit.text().strip()
+            else:
+                out[f.key] = w.text()
+        return self.contract.values(out)
+
+    def set_box_values(self, values: Dict[str, Any]) -> None:
+        for f in self.contract.fields:
+            w = self.boxes.get(f.key)
+            value = values.get(f.key, f.default)
+            if w is None:
+                continue
+            if f.kind == "bool":
+                w.setChecked(bool(value))
+            elif f.kind == "int":
+                w.setValue(int(value))
+            elif f.kind == "float":
+                w.setValue(float(value))
+            elif f.kind == "choice":
+                w.setCurrentText(str(value))
+            elif f.kind == "path":
+                w.edit.setText(str(value))
+            else:
+                w.setText(str(value))
+
+    def _pick_path(self, edit: QLineEdit) -> None:
+        if _no_dialogs():
+            return
+        got, _ = QFileDialog.getOpenFileName(self, "Choose a file",
+                                             edit.text())
+        if got:
+            edit.setText(got)
+
+
+class ScriptPanel(SettingsBoxes, QWidget):
     """One post-processing plugin's window."""
 
     def __init__(self, plugin: Any, parent: Any = None) -> None:
@@ -193,79 +283,6 @@ class ScriptPanel(QWidget):
             self.run_name = latest[1]
         self.poll()
 
-    # -- the settings boxes -------------------------------------------
-    def _box(self, f: Any, value: Any) -> QWidget:
-        if f.kind == "bool":
-            w: Any = QCheckBox(self)
-            w.setChecked(bool(value))
-        elif f.kind == "int":
-            w = QSpinBox(self)
-            w.setRange(-INT_RANGE, INT_RANGE)
-            w.setValue(int(value))
-        elif f.kind == "float":
-            w = QDoubleSpinBox(self)
-            w.setRange(-FLOAT_RANGE, FLOAT_RANGE)
-            w.setDecimals(6)
-            w.setValue(float(value))
-        elif f.kind == "choice":
-            w = QComboBox(self)
-            w.addItems(list(f.choices))
-            w.setCurrentText(str(value))
-        elif f.kind == "path":
-            w = QWidget(self)
-            row = QHBoxLayout(w)
-            row.setContentsMargins(0, 0, 0, 0)
-            edit = QLineEdit(str(value), w)
-            row.addWidget(edit, 1)
-            browse = QPushButton("Browse…", w)
-            browse.clicked.connect(lambda _=False, e=edit: self._pick_path(e))
-            row.addWidget(browse)
-            w.edit = edit                                 # type: ignore
-        else:
-            w = QLineEdit(str(value), self)
-        w.setObjectName(f"pp_set_{f.key}")
-        if f.help:
-            w.setToolTip(f.help)
-        self.boxes[f.key] = w
-        return w
-
-    def box_values(self) -> Dict[str, Any]:
-        out: Dict[str, Any] = {}
-        for f in self.contract.fields:
-            w = self.boxes.get(f.key)
-            if w is None:
-                continue
-            if f.kind == "bool":
-                out[f.key] = w.isChecked()
-            elif f.kind in ("int", "float"):
-                out[f.key] = w.value()
-            elif f.kind == "choice":
-                out[f.key] = w.currentText()
-            elif f.kind == "path":
-                out[f.key] = w.edit.text().strip()
-            else:
-                out[f.key] = w.text()
-        return self.contract.values(out)
-
-    def set_box_values(self, values: Dict[str, Any]) -> None:
-        for f in self.contract.fields:
-            w = self.boxes.get(f.key)
-            value = values.get(f.key, f.default)
-            if w is None:
-                continue
-            if f.kind == "bool":
-                w.setChecked(bool(value))
-            elif f.kind == "int":
-                w.setValue(int(value))
-            elif f.kind == "float":
-                w.setValue(float(value))
-            elif f.kind == "choice":
-                w.setCurrentText(str(value))
-            elif f.kind == "path":
-                w.edit.setText(str(value))
-            else:
-                w.setText(str(value))
-
     def reset(self) -> None:
         self.set_box_values(self.contract.defaults())
         self._note(self.plugin.reset())
@@ -307,14 +324,6 @@ class ScriptPanel(QWidget):
         if got:
             self.recording.setText(got)
             self.run_name = None
-
-    def _pick_path(self, edit: QLineEdit) -> None:
-        if _no_dialogs():
-            return
-        got, _ = QFileDialog.getOpenFileName(self, "Choose a file",
-                                             edit.text())
-        if got:
-            edit.setText(got)
 
     # -- the Python ---------------------------------------------------
     def browse_python(self) -> None:

@@ -86,6 +86,10 @@ plugins attach a frame tap to each camera they open
 
 - The tap's `read()` hands back the very frame the camera gave, unchanged
   and not copied.
+- Since 15 December 2026 the tap also hands each frame to any **watcher**
+  (`tap.watch(fn)`: `fn(tap, frame)` on the grab thread, which only keeps
+  a reference). The trigger-script kit's `look()` gets its live pictures
+  this way (`docs/typhon_camera_plugins.md` section 11.2).
 - While someone is looking, it gives the newest frame to a worker thread.
   That thread shrinks the frame and warps it to the screen's size: at most
   1400 pixels a side, about 8 pictures a second. A 65 MP frame is never

@@ -320,3 +320,147 @@ def test_the_build_tab_opens_it_with_the_open_script(qapp, tmp_path):
     assert tab.maker.before.toPlainText() == BEFORE
     tab.maker.close()
     tab.deleteLater()
+
+
+# ======================================================================
+# Trigger scripts (15 December 2026: section 11.2 of the guide)
+# ======================================================================
+#: A script that triggers the camera itself from a file appearing (no
+#: pyserial or camera here, so a file stands in for the outside signal).
+TRIGGER_BEFORE = '''import os, time
+from pypylon import pylon
+
+cam = pylon.InstantCamera(pylon.TlFactory.GetInstance().CreateFirstDevice())
+cam.Open()
+WATCH = "C:/rig/go.flag"
+while True:
+    if os.path.exists(WATCH):
+        os.remove(WATCH)
+        cam.ExecuteSoftwareTrigger()
+    time.sleep(0.02)
+'''
+
+TRIGGER_AFTER = '''"""Go flag trigger.
+
+One trigger each time the go flag file appears.
+"""
+import os
+import time
+from pathlib import Path
+
+SOURCE = "Go flag"
+SETTINGS = {"flag": Path("C:/rig/go.flag"), "poll_ms": 20}
+
+
+def watch(settings, fire, stopping, report=print):
+    flag = str(settings["flag"])
+    while not stopping():
+        if os.path.exists(flag):
+            fire("go")
+        time.sleep(settings["poll_ms"] / 1000)
+
+
+if __name__ == "__main__":
+    watch({"flag": "C:/rig/go.flag", "poll_ms": 20},
+          lambda note="": print("fire", note), lambda: False)
+'''
+
+
+def test_the_kind_of_a_script_is_guessed():
+    assert pm.guess_kind(TRIGGER_BEFORE) == pm.TRIGGER
+    assert pm.guess_kind(TRIGGER_AFTER) == pm.TRIGGER
+    assert pm.guess_kind(BEFORE) == pm.POSTPROCESS
+    assert pm.guess_kind(AFTER) == pm.POSTPROCESS
+    assert pm.guess_kind("import serial\nserial.Serial('COM3')\n") == \
+        pm.TRIGGER
+    assert pm.read(TRIGGER_AFTER).ok, "a watch() script reads as a trigger"
+    assert not pm.read(TRIGGER_AFTER, kind=pm.POSTPROCESS).ok
+
+
+def test_the_model_converts_a_trigger_script_and_it_is_run():
+    model = FakeModel(fenced(TRIGGER_AFTER))
+    result = pm.convert(TRIGGER_BEFORE, model, kind=pm.TRIGGER,
+                        tester=lambda code, c: pm.try_trigger(
+                            code, c, seconds=0.5)[0])
+    assert result.ok, result.problem
+    assert result.contract.source == "Go flag"
+    system = model.sent[0][0]["content"]
+    assert "trigger script" in system and "fire()" in system
+    assert "NEVER open, configure or trigger the camera" in system
+    assert "Typhon trigger script" in model.sent[0][1]["content"]
+
+
+def test_a_trigger_script_that_ignores_stop_goes_back_to_the_model():
+    stubborn = TRIGGER_AFTER.replace("while not stopping():",
+                                     "while True:")
+    model = FakeModel(fenced(stubborn), fenced(TRIGGER_AFTER))
+    result = pm.convert(TRIGGER_BEFORE, model, kind=pm.TRIGGER,
+                        tester=lambda code, c: pm.try_trigger(
+                            code, c, seconds=0.3)[0])
+    assert result.ok and result.rounds == 2, result.problem
+    assert "within 1 s after stopping()" in model.sent[1][-1]["content"]
+
+
+def test_a_new_trigger_script_from_a_description():
+    model = FakeModel(fenced(TRIGGER_AFTER))
+    result = pm.convert("", model, kind=pm.TRIGGER,
+                        description="fire when a flag file appears")
+    assert result.ok
+    assert "Write a NEW Typhon trigger script" in model.sent[0][1]["content"]
+
+
+def test_try_trigger_says_what_fired(tmp_path):
+    flagged = TRIGGER_AFTER.replace('Path("C:/rig/go.flag")',
+                                    f'Path({str(tmp_path / "go")!r})')
+    (tmp_path / "go").write_text("x")
+    contract = pm.read(flagged)
+    problem, said = pm.try_trigger(flagged, contract, seconds=0.5)
+    assert problem == "" and "fire 1: go" in said and "Test:" in said
+    (tmp_path / "go").unlink()
+    problem, said = pm.try_trigger(flagged, contract, seconds=0.3)
+    assert problem == "" and "fired nothing" in said
+
+
+def test_a_trigger_package_is_a_source_plugin_that_passes_the_check(
+        tmp_path):
+    pytest.importorskip("PySide6")
+    folder = pm.package(TRIGGER_AFTER, "Go flag", tmp_path,
+                        local_network=True)
+    manifest = json.loads((folder / "plugin.json").read_text())
+    assert manifest["kind"] == "source" and manifest["api"] == "1.2"
+    assert manifest["network"] == "camera-link"
+    assert manifest["files"] == ["_goflag_fires.csv"]
+    assert "TriggerScriptPlugin" in (folder / "plugin.py").read_text()
+    got = pm.check(folder)
+    assert got.ok, got.output[-3000:]
+    assert "trigger-script contract" in got.output
+    assert not list(folder.rglob("__pycache__")), "nothing left behind"
+
+
+def test_the_window_makes_a_trigger_plugin(qapp, tmp_path):
+    script = tmp_path / "go.py"
+    script.write_text(TRIGGER_BEFORE)
+    window, _opened, checks = maker(tmp_path, FakeModel(fenced(
+        TRIGGER_AFTER)), str(script))
+    assert window.kind() == pm.TRIGGER, "Auto tells it from the script"
+    assert "trigger-source" in window.kind_said.text()
+    assert window.local_box.isEnabled()
+    window.convert()
+    window.wait()
+    assert window.after.toPlainText() == TRIGGER_AFTER
+    assert window.kind_box.currentText() == "Trigger"
+    rows = [window.found.topLevelItem(i).text(0)
+            for i in range(window.found.topLevelItemCount())]
+    assert rows == ["flag", "poll_ms"]
+    window.test()
+    window.wait(60)
+    assert window.status.text().startswith("It ran"), window.status.text()
+    window.name_edit.setText("Go flag")
+    window.make()
+    window.wait()
+    assert checks and json.loads((window.made / "plugin.json").read_text())[
+        "kind"] == "source"
+    window.kind_box.setCurrentText("Post-processing")
+    assert not window.make_btn.isEnabled(), \
+        "a watch() script is no post-processing script"
+    window.deleteLater()

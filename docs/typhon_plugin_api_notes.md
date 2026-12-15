@@ -33,6 +33,22 @@
 > `on`, `on_run_finished` and `council_core/child_proc.py`. The guide is
 > section 11.1 of `docs/typhon_camera_plugins.md`.
 >
+> **1.2 (15 December 2026): the trigger-script kit.**
+> `typhon_plugin_api/trigger_script.py` (`TriggerScriptPlugin`,
+> `read_trigger_contract`, `script_kind`, `Runner`, `run_test`,
+> `check_script`, `reduce_picture`, a command line), `trigger_child.py`
+> (the child process, standard library only) and `trigger_panel.py` (the
+> window); `postprocess.read_parts` (what both kits read alike) and
+> `postprocess_panel.SettingsBoxes` (the settings form both windows draw).
+> A trigger-script plugin is a third-party plugin of kind "source" whose
+> `plugin.py` subclasses `TriggerScriptPlugin`: its source is offered under
+> Trigger from and its script's `fire()` fires the run; `look()` gets live
+> pictures through the frame tap's watchers
+> (`typhon_plugins/homography/tap.py` `watch`, reached as
+> `builtin.watch_frames`, which the kit, not the plugin, calls). `check`
+> runs the script with no camera and a snapshot run from its source.
+> `has("kit.trigger_script")`. No core change. The guide is section 11.2.
+>
 > The notes below are the record of 0.1 to 0.3 as they were written; where
 > they say "never loaded before stage P5" or "0.x", P5 has since happened.
 

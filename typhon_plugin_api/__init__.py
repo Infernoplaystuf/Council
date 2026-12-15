@@ -109,8 +109,9 @@ from typing import (Any, Callable, Dict, FrozenSet, List, Mapping, Optional,
 #: This API's version: 0.1 at stage P1, 0.2 at P2 (the camera plugins), 0.3
 #: at P3 (runs, presets, the facets, triggering), frozen as 1.0 at P5
 #: (plugins from someone else, read_data, the author's kit); 1.1 (11
-#: December 2026) adds the post-processing kit (has("kit.postprocess")).
-API_VERSION = "1.1"
+#: December 2026) adds the post-processing kit (has("kit.postprocess")); 1.2
+#: (15 December 2026) the trigger-script kit (has("kit.trigger_script")).
+API_VERSION = "1.2"
 
 #: The features of this API version, by name, for `has` (design 3.11). A
 #: hook is here only once Typhon calls it: activate and deactivate (the
@@ -204,6 +205,11 @@ FEATURES: FrozenSet[str] = frozenset({
     # 2026): typhon_plugin_api.postprocess (ScriptPlugin, read_contract,
     # the child-process runner) and its window.
     "kit.postprocess",
+    # Trigger-source plugins made from a plain Python script (15 December
+    # 2026): typhon_plugin_api.trigger_script (TriggerScriptPlugin,
+    # read_trigger_contract, the child-process runner, live pictures for
+    # look()) and its window.
+    "kit.trigger_script",
 })
 
 #: What `ctx.on(event, fn)` may listen for; `fn` gets one read-only mapping.

@@ -113,6 +113,11 @@ _REEXPORTS: Dict[str, Tuple[str, str]] = {
     # import; homography() below hands the plugin the whole module
     "homography_missing": ("council_core.homography", "missing"),
     "add_view_stage": ("council_core.live_display", "add_view_stage"),
+    # every frame a tapped camera (Basler, simulated) reads, handed to
+    # fn(tap, frame) on the grab thread: the trigger-script kit's live
+    # pictures (typhon_plugin_api/trigger_script.py, 15 December 2026)
+    "watch_frames": ("typhon_plugins.homography.tap", "watch"),
+    "unwatch_frames": ("typhon_plugins.homography.tap", "unwatch"),
     "remove_view_stage": ("council_core.live_display", "remove_view_stage"),
 }
 

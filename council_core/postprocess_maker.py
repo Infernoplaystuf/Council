@@ -35,6 +35,19 @@ THE STEPS (each its own function, so the window and the tests drive them)
                       approval at its next start. An installed plugin of
                       the same id is moved aside first, never written over.
 
+TRIGGER SCRIPTS (Andy, 15 December 2026: "extend the council's maker so it
+can turn trigger scripts into plugins", live-picture triggers too). The
+same steps make a trigger-source plugin (docs/typhon_camera_plugins.md
+section 11.2, typhon_plugin_api.trigger_script) from a script that decides
+WHEN to take a picture: `kind` "trigger" everywhere above. guess_kind tells
+which a script is (watch / look: trigger; process: post-processing; else by
+what it calls: a camera's software trigger, a serial port, a DAQ...). The
+model is told to keep the sensor code and turn every call that triggers
+the camera itself into fire(), because Typhon owns the camera; try_trigger
+runs it 5 s with no camera (simulated pictures for look()) and sees it
+return within a second of Stop; package makes a plugin of kind "source"
+("network": "camera-link" when the local network is ticked).
+
 The original script is never changed: it is read, and copies are written.
 """
 from __future__ import annotations
@@ -53,6 +66,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from council_core import build_edits as be
 from typhon_plugin_api import postprocess as pp
+from typhon_plugin_api import trigger_script as ts
 
 #: The Council checkout (for the check command's child process).
 COUNCIL = Path(__file__).resolve().parent.parent
@@ -62,8 +76,15 @@ MAX_ROUNDS = 3
 VAULT_DIR = "typhon_postprocess"
 #: The id prefix of a plugin made here.
 ID_PREFIX = "user."
-#: The plugin API a made plugin needs (the post-processing kit's).
+#: The plugin API a made plugin needs (the post-processing kit's; the
+#: trigger-script kit's).
 API = "1.1"
+TRIGGER_API = "1.2"
+#: What the maker makes.
+POSTPROCESS, TRIGGER = "postprocess", "trigger"
+KINDS = (POSTPROCESS, TRIGGER)
+#: How long the maker runs a trigger script with no camera.
+TRIGGER_TEST_SECONDS = 5.0
 #: Where installed plugins that were replaced are moved to, beside the
 #: plugins folder.
 REPLACED_DIR = "plugins_replaced"
@@ -159,7 +180,118 @@ if __name__ == "__main__":
 '''
 
 
-def system_prompt() -> str:
+TRIGGER_CONTRACT = '''A Typhon trigger script is ONE plain Python file that never imports
+Typhon or the Council. It decides WHEN Typhon takes a picture; Typhon owns
+the camera and fires it. It has, at its top level:
+
+1. A module docstring. Its FIRST line is the plugin's name (a few words);
+   the rest says what it does.
+2. NEEDS = [...]: pip package names it imports ("pyserial", "nidaqmx",
+   "numpy"). [] when none.
+3. SOURCE = "...": a short name shown under Trigger from (optional). It
+   must not start with Line, CC, CxpTrigger, Counter, Timer, Software,
+   PeriodicSignal or Action.
+4. SETTINGS = {...}: every value a user may change, written out as a dict
+   literal of plain values ONLY:
+     a whole number (40), a number (0.5), text ("COM3"), True / False,
+     a list of choices (["rising", "falling"]: the first is the default),
+     or Path("...") for a file or folder the user picks.
+   Hard-coded ports, addresses, thresholds and timings, argparse options
+   and GUI input boxes all become SETTINGS entries (lower_case_names).
+5. SETTINGS_HELP = {"name": "one-line tooltip", ...} (optional).
+6. def check(settings): (optional) return "" when it is ready, or a short
+   reason it cannot run ("COM3 is not there"). Quick: under a second.
+7. EITHER or BOTH of:
+   def watch(settings, fire, stopping, report=print):
+       for an OUTSIDE signal (a serial port, a DAQ, GPIO, a socket, a
+       file). Open the device, then loop  while not stopping():  reading
+       it, and call fire("a short note") for each trigger. fire() returns
+       at once. Return within a second after stopping() becomes True
+       (short timeouts on every read), and close the device (use with /
+       try-finally).
+   def look(picture, settings, report=print):
+       for LIVE PICTURES: called with the newest live picture (a numpy
+       array, height x width [x channels], uint8 or uint16, reduced to
+       PICTURE_SIZE pixels on its longest side) at most PICTURE_RATE times
+       a second. Return True (or a short note) to fire, None / False not.
+       Keep it fast. Then also set PICTURE_SIZE = 320 and PICTURE_RATE = 10
+       (or what the script needs) and put "numpy" in NEEDS.
+8. NEVER open, configure or trigger the camera (pypylon, Metavision,
+   cv2.VideoCapture, harvesters...): Typhon owns it. Every place the
+   original triggers or grabs from the camera becomes fire(); grabbing
+   frames to decide becomes look(). Drop the code that saves pictures:
+   Typhon saves them.
+9. NO windows: no plt.show(), cv2.imshow/waitKey, Tk/Qt, input(), and no
+   sys.exit() inside watch() or look().
+10. Keep the original decisions (thresholds, debouncing, counting)
+    exactly; only move them into this shape.
+11. Keep an  if __name__ == "__main__":  block that runs watch() with the
+    defaults and a fire that prints, so it still runs on its own.'''
+
+TRIGGER_BEFORE = '''import serial, time
+from pypylon import pylon
+
+cam = pylon.InstantCamera(pylon.TlFactory.GetInstance().CreateFirstDevice())
+cam.Open()
+cam.TriggerMode.SetValue("On")
+cam.TriggerSource.SetValue("Software")
+cam.StartGrabbing()
+port = serial.Serial("COM3", 9600, timeout=1)
+while True:
+    line = port.readline().strip()
+    if line == b"GO":
+        cam.ExecuteSoftwareTrigger()
+        res = cam.RetrieveResult(5000)
+        print("grabbed", res.GrabSucceeded())
+'''
+
+TRIGGER_AFTER = '''"""Serial GO trigger.
+
+One trigger for each line "GO" that arrives on a serial port.
+"""
+import sys
+
+NEEDS = ["pyserial"]
+SOURCE = "Serial GO"
+SETTINGS = {"port": "COM3", "baud": 9600, "word": "GO"}
+SETTINGS_HELP = {"word": "The line that means: take a picture"}
+
+
+def check(settings):
+    import serial.tools.list_ports
+    ports = [p.device for p in serial.tools.list_ports.comports()]
+    return "" if settings["port"] in ports else \\
+        f"{settings['port']} is not there (found: {', '.join(ports)})"
+
+
+def watch(settings, fire, stopping, report=print):
+    import serial
+    word = settings["word"].encode()
+    with serial.Serial(settings["port"], settings["baud"],
+                       timeout=0.1) as port:
+        report(f"listening on {settings['port']}")
+        while not stopping():
+            line = port.readline().strip()
+            if line == word:
+                fire(line.decode(errors="replace"))
+
+
+if __name__ == "__main__":
+    watch({"port": "COM3", "baud": 9600, "word": "GO"},
+          lambda note="": print("fire", note), lambda: False)
+'''
+
+
+def system_prompt(kind: str = POSTPROCESS) -> str:
+    if kind == TRIGGER:
+        return ("You convert a user's Python script into a Typhon trigger "
+                "script. Follow this contract exactly:\n\n" +
+                TRIGGER_CONTRACT + "\n\nExample. Before:\n```python\n" +
+                TRIGGER_BEFORE + "```\nAfter:\n```python\n" +
+                TRIGGER_AFTER + "```\n\n"
+                "Answer with the WHOLE converted file in ONE ```python "
+                "block, then at most three short lines saying what you "
+                "changed. Nothing else.")
     return ("You convert a user's Python script into a Typhon post-processing "
             "script. Follow this contract exactly:\n\n" + CONTRACT +
             "\n\nExample. Before:\n```python\n" + EXAMPLE_BEFORE +
@@ -169,13 +301,19 @@ def system_prompt() -> str:
             "Nothing else.")
 
 
-def convert_request(source: str, name: str = "") -> str:
+def convert_request(source: str, name: str = "",
+                    kind: str = POSTPROCESS) -> str:
     hint = f" (file {name})" if name else ""
-    return (f"Convert this script{hint} into a Typhon post-processing script."
+    what = "trigger" if kind == TRIGGER else "post-processing"
+    return (f"Convert this script{hint} into a Typhon {what} script."
             f"\n\n```python\n{source.rstrip()}\n```")
 
 
-def new_request(description: str) -> str:
+def new_request(description: str, kind: str = POSTPROCESS) -> str:
+    if kind == TRIGGER:
+        return ("Write a NEW Typhon trigger script that does this:\n\n"
+                f"{description.strip()}\n\nUse only the standard library, "
+                "pyserial, nidaqmx or numpy if a package is needed.")
     return ("Write a NEW Typhon post-processing script that does this:\n\n"
             f"{description.strip()}\n\nUse only numpy, Pillow, OpenCV, "
             "scipy or matplotlib if a package is needed.")
@@ -243,8 +381,39 @@ class Conversion:
             self.contract is not None and self.contract.ok
 
 
-def read(text: str, name: str = "script.py") -> pp.Contract:
-    """The script's contract (never imports it)."""
+#: What a script that triggers or listens calls (guess_kind).
+_TRIGGER_WORDS = re.compile(
+    r"ExecuteSoftwareTrigger|TriggerSoftware|SoftwareTrigger|"
+    r"serial\.Serial|nidaqmx|RPi\.GPIO|gpiozero|pyfirmata|pymodbus|"
+    r"\bTriggerMode\b|\bTriggerSource\b|Execute\(\)")
+_PICTURE_WORDS = re.compile(r"imread|glob\(|listdir|savefig|to_csv|"
+                            r"\.raw\b|\.npz\b")
+
+
+def guess_kind(text: str) -> str:
+    """TRIGGER or POSTPROCESS: what the script is (watch / look, or
+    process), else what it looks like (a camera's software trigger, a
+    serial port, a DAQ, GPIO: TRIGGER; reading pictures: POSTPROCESS)."""
+    kind = ts.script_kind(text)
+    if kind:
+        return kind
+    text = text or ""
+    if _TRIGGER_WORDS.search(text):
+        return TRIGGER
+    low = text.lower()
+    if "trigger" in low and not _PICTURE_WORDS.search(text):
+        return TRIGGER
+    return POSTPROCESS
+
+
+def read(text: str, name: str = "script.py",
+         kind: str = "") -> pp.Contract:
+    """The script's contract (never imports it), as `kind` reads it ("" :
+    a trigger script if it has watch / look, else post-processing)."""
+    if not kind:
+        kind = TRIGGER if ts.script_kind(text) == TRIGGER else POSTPROCESS
+    if kind == TRIGGER:
+        return ts.read_trigger_contract(text, name)
     return pp.read_contract(text, name)
 
 
@@ -252,7 +421,7 @@ Tester = Callable[[str, pp.Contract], str]
 
 
 def convert(source: str, chat: Chat, *, name: str = "",
-            description: str = "",
+            description: str = "", kind: str = POSTPROCESS,
             tester: Optional[Tester] = None,
             on_token: Optional[Callable[[str], None]] = None,
             should_stop: Optional[Callable[[], bool]] = None,
@@ -265,7 +434,7 @@ def convert(source: str, chat: Chat, *, name: str = "",
     say = say or (lambda _t: None)
     result = Conversion(original=source)
     if source.strip():
-        first = read(source, name or "script.py")
+        first = read(source, name or "script.py", kind)
         if first.ok:
             result.script, result.contract = source, first
             result.notes.append("It already follows the contract: no model "
@@ -280,9 +449,9 @@ def convert(source: str, chat: Chat, *, name: str = "",
         result.problem = "give a script or a description"
         return result
     messages: List[Dict[str, str]] = [
-        {"role": "system", "content": system_prompt()},
-        {"role": "user", "content": convert_request(source, name)
-         if source.strip() else new_request(description)}]
+        {"role": "system", "content": system_prompt(kind)},
+        {"role": "user", "content": convert_request(source, name, kind)
+         if source.strip() else new_request(description, kind)}]
     last_problem = ""
     current = source
     while result.rounds < max_rounds:
@@ -302,14 +471,15 @@ def convert(source: str, chat: Chat, *, name: str = "",
         problem = why
         contract = None
         if code:
-            contract = read(code)
+            contract = read(code, kind=kind)
             current = code
             result.script, result.contract = code, contract
             if not problem and not contract.ok:
                 problem = "It does not follow the contract:\n- " + \
                     "\n- ".join(contract.problems)
             if not problem and tester is not None:
-                say("Testing it on a recording…")
+                say("Testing it with no camera…" if kind == TRIGGER
+                    else "Testing it on a recording…")
                 problem = tester(code, contract)
                 result.test_output = problem
         note = _FENCE.sub("", be.prose(str(reply or ""))).strip()
@@ -431,6 +601,43 @@ def try_script(script: str, contract: pp.Contract, *,
                 printed)
 
 
+def try_trigger(script: str, contract: pp.Contract, *, python: str = "",
+                seconds: float = TRIGGER_TEST_SECONDS,
+                local_network: bool = False,
+                stop: Optional[Any] = None) -> Tuple[str, str]:
+    """Run a trigger script as a run would, in a child process with no
+    camera (simulated pictures for look()), for `seconds`, then Stop:
+    ('' or the problem, what it printed and fired). A script that never
+    fired is not a problem (the test has no real sensor), but it is said;
+    one that did not return within a second of Stop is."""
+    if not isinstance(contract, ts.TriggerContract):
+        contract = ts.read_trigger_contract(script)
+    if not contract.ok:
+        return ("It does not follow the contract:\n- " +
+                "\n- ".join(contract.problems), "")
+    with tempfile.TemporaryDirectory(prefix="pp_make_trigger_") as tmp:
+        result = ts.run_test(
+            script.encode("utf-8"), contract, python or pp.default_python(),
+            contract.defaults(), Path(tmp) / "work", seconds=seconds,
+            network="camera-link" if local_network else "none",
+            should_stop=stop.is_set if stop is not None else None)
+    printed = "\n".join(result.lines[-60:])
+    fires = "\n".join(f"fire {f.number}: {f.note}".rstrip()
+                      for f in result.fires[:20])
+    said = (printed + ("\n" + fires if fires else "") +
+            f"\nTest: {result.summary()}").strip()
+    if not result.fires and not result.error:
+        said += ("\n(It fired nothing in the test: with no real sensor that "
+                 "can be right. Try it in Typhon's window with its Test.)")
+    if result.error:
+        return f"Running it failed: {result.error}\n{printed}".strip(), said
+    if result.ended_in_time is False:
+        return ("It did not return within 1 s after stopping() became "
+                "True: loop  while not stopping():  with short timeouts on "
+                "every read.\n" + printed).strip(), said
+    return "", said
+
+
 def ids_for(name: str) -> Tuple[str, str, str]:
     """(plugin id, short name, output name) for a plugin called `name`."""
     words = re.findall(r"[a-z0-9]+", name.lower()) or ["script"]
@@ -472,12 +679,52 @@ def test_it_runs_on_a_simulated_recording(tmp_path):
 '''
 
 
+TRIGGER_TEST_FILE = '''"""{name}: its own tests, made by the Council's "Typhon plugin from
+script…". Run by `python -m typhon_plugin_api.check <this folder>` or
+pytest, with a Council checkout on PYTHONPATH."""
+from pathlib import Path
+
+import pytest
+
+from typhon_plugin_api import trigger_script as ts
+
+SCRIPT = Path(__file__).resolve().parents[1] / "script.py"
+
+
+def test_the_script_follows_the_contract():
+    assert ts.read_trigger_contract_file(SCRIPT).problems == ()
+
+
+def test_it_runs_and_stops_when_told(tmp_path):
+    contract = ts.read_trigger_contract_file(SCRIPT)
+    missing, said = ts.pp.check_needs(ts.pp.default_python(), contract.needs)
+    if missing:
+        pytest.skip(f"not installed: {{', '.join(missing)}} ({{said}})")
+    result = ts.run_test(SCRIPT.read_bytes(), contract,
+                         ts.pp.default_python(), contract.defaults(),
+                         tmp_path / "work", seconds=2.0,
+                         network={network!r})
+    if result.error and contract.has_watch and not contract.has_look:
+        pytest.skip(f"no sensor here: {{result.error}}")
+    assert result.ended_in_time is not False, "it returns within 1 s of Stop"
+'''
+
+
 def package(script: str, name: str, dest_parent: Any, *,
-            description: str = "", author: str = "") -> Path:
+            description: str = "", author: str = "",
+            kind: str = "", local_network: bool = False) -> Path:
     """The plugin folder for `script` under `dest_parent`: a new folder
     (never over one there), with plugin.json, plugin.py, script.py and
-    tests/test_script.py. Its path."""
-    contract = read(script)
+    tests/test_script.py. Its path. `kind` "" is read from the script
+    (watch / look: a trigger-source plugin, else post-processing);
+    `local_network` lets a trigger script reach the local network."""
+    if not kind:
+        kind = TRIGGER if ts.script_kind(script) == TRIGGER else POSTPROCESS
+    if kind == TRIGGER:
+        return _package_trigger(script, name, dest_parent,
+                                description=description, author=author,
+                                local_network=local_network)
+    contract = read(script, kind=POSTPROCESS)
     if not contract.ok:
         raise ValueError("the script does not follow the contract: " +
                          "; ".join(contract.problems))
@@ -516,6 +763,56 @@ def package(script: str, name: str, dest_parent: Any, *,
     (folder / "tests").mkdir()
     (folder / "tests" / "test_script.py").write_text(
         TEST_FILE.format(name=manifest["name"]), encoding="utf-8")
+    return folder
+
+
+def _new_folder(parent: Path, stem: str) -> Path:
+    parent.mkdir(parents=True, exist_ok=True)
+    folder = parent / stem
+    n = 2
+    while folder.exists():
+        folder = parent / f"{stem}_{n}"
+        n += 1
+    folder.mkdir()
+    return folder
+
+
+def _package_trigger(script: str, name: str, dest_parent: Any, *,
+                     description: str = "", author: str = "",
+                     local_network: bool = False) -> Path:
+    contract = ts.read_trigger_contract(script)
+    if not contract.ok:
+        raise ValueError("the script does not follow the trigger contract: "
+                         + "; ".join(contract.problems))
+    pid, short, output = ids_for(name or contract.name)
+    folder = _new_folder(Path(str(dest_parent)), output or "trigger")
+    network = "camera-link" if local_network else "none"
+    manifest = {
+        "schema": 1, "id": pid, "short": short,
+        "name": (name or contract.name)[:80],
+        "version": "1.0.0", "api": TRIGGER_API, "kind": "source",
+        "scope": "rig", "entry": "plugin:Plugin",
+        "author": author or "Made with the Council",
+        "description": (description or contract.description or
+                        contract.name)[:400],
+        "licence": "Private",
+        "contributes": ["panel", "run_hooks"],
+        "files": [f"_{short}{ts.FIRES_ENDING}"],
+        "network": network,
+    }
+    (folder / "plugin.json").write_text(json.dumps(manifest, indent=2) + "\n",
+                                        encoding="utf-8")
+    (folder / "plugin.py").write_text(
+        f'"""{manifest["name"]}: a trigger-source plugin made from '
+        f'script.py\n(docs/typhon_camera_plugins.md section 11.2)."""\n'
+        "from typhon_plugin_api.trigger_script import TriggerScriptPlugin"
+        "\n\n\nclass Plugin(TriggerScriptPlugin):\n"
+        '    SCRIPT = "script.py"\n', encoding="utf-8")
+    (folder / "script.py").write_text(script, encoding="utf-8")
+    (folder / "tests").mkdir()
+    (folder / "tests" / "test_script.py").write_text(
+        TRIGGER_TEST_FILE.format(name=manifest["name"], network=network),
+        encoding="utf-8")
     return folder
 
 

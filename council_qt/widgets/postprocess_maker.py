@@ -5,6 +5,12 @@ contract is docs/typhon_camera_plugins.md section 11.1).
 
     Script            the user's .py (never changed: it is read, and
                       copies are written), or "New from a description".
+    Kind              Auto (told from the script: watch / look or a
+                      camera trigger, serial port, DAQ... is a trigger
+                      script; else post-processing), Post-processing or
+                      Trigger (section 11.2: a trigger-source plugin;
+                      "May reach the local network" for one that talks to
+                      an instrument on the lab network).
     Sample recording  optional: a run's folder or an event file to test
                       on; a simulated 5-frame run when empty.
     Read              the script's contract. When it already follows it,
@@ -36,13 +42,17 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QSplitter,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout,
-                               QWidget, QCheckBox)
+                               QWidget, QCheckBox, QComboBox)
 
 from council_core import postprocess_maker as pm
 
 from .code_editor import mono_font
 
 POLL_MS = 150
+#: The Kind drop-down: its words and what each makes ("" : told from the
+#: script).
+KIND_CHOICES = (("Auto", ""), ("Post-processing", pm.POSTPROCESS),
+                ("Trigger", pm.TRIGGER))
 
 
 def _no_dialogs() -> bool:
@@ -114,10 +124,13 @@ class PluginMaker(QDialog):
         col = QVBoxLayout(self)
 
         intro = QLabel(
-            "Turns a Python script into a Typhon post-processing plugin: its "
-            "settings become a form in Typhon, it runs on a recording in a "
-            "process of its own, and can run after each recording. Your "
-            "script is never changed; copies are made.", self)
+            "Turns a Python script into a Typhon plugin: a post-processing "
+            "one runs on a recording (and can run after each recording); a "
+            "trigger one decides when Typhon takes a picture, from an "
+            "outside signal or the live pictures, and shows up under "
+            "Trigger from. Its settings become a form in Typhon and it runs "
+            "in a process of its own. Your script is never changed; copies "
+            "are made.", self)
         intro.setWordWrap(True)
         col.addWidget(intro)
 
@@ -132,6 +145,31 @@ class PluginMaker(QDialog):
         self.new_box.setObjectName("pm_new")
         self.new_box.toggled.connect(self._new_toggled)
         row.addWidget(self.new_box)
+        col.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Kind", self))
+        self.kind_box = QComboBox(self)
+        self.kind_box.setObjectName("pm_kind")
+        for words, _kind in KIND_CHOICES:
+            self.kind_box.addItem(words)
+        self.kind_box.setToolTip(
+            "Post-processing: works on a saved recording. Trigger: decides "
+            "when to take a picture (watch() for a serial port, DAQ, GPIO "
+            "or file; look() for the live pictures). Auto tells it from the "
+            "script.")
+        self.kind_box.currentIndexChanged.connect(self._kind_changed)
+        row.addWidget(self.kind_box)
+        self.local_box = QCheckBox("A trigger script may reach the local "
+                                   "network", self)
+        self.local_box.setObjectName("pm_local")
+        self.local_box.setToolTip(
+            "Off: it may talk to this PC only. On: also to instruments and "
+            "PCs on the local network (10.x, 192.168.x ...), never the "
+            "internet.")
+        row.addWidget(self.local_box)
+        self.kind_said = QLabel("", self)
+        self.kind_said.setObjectName("pm_kind_said")
+        row.addWidget(self.kind_said, 1)
         col.addLayout(row)
         self.description = QPlainTextEdit(self)
         self.description.setObjectName("pm_description")
@@ -181,8 +219,7 @@ class PluginMaker(QDialog):
         right = QWidget(split)
         rc = QVBoxLayout(right)
         rc.setContentsMargins(0, 0, 0, 0)
-        rc.addWidget(QLabel("As a Typhon post-processing script (you may "
-                            "edit it)", right))
+        rc.addWidget(QLabel("As a Typhon script (you may edit it)", right))
         self.after = QPlainTextEdit(right)
         self.after.setObjectName("pm_after")
         self.after.setFont(mono_font())
@@ -222,6 +259,7 @@ class PluginMaker(QDialog):
         self.timer.setInterval(POLL_MS)
         self.timer.timeout.connect(self.poll)
         self.timer.start()
+        self._show_kind()
         self._enable()
         if script:
             self.read_script()
@@ -235,6 +273,35 @@ class PluginMaker(QDialog):
         button.clicked.connect(lambda _=False: slot())
         row.addWidget(button)
         return button
+
+    def kind(self, text: Optional[str] = None) -> str:
+        """pm.POSTPROCESS or pm.TRIGGER: the Kind picked, or (Auto) told
+        from `text`, else the right side, the original or the
+        description."""
+        picked = KIND_CHOICES[max(0, self.kind_box.currentIndex())][1]
+        if picked:
+            return picked
+        if text is None:
+            text = self.after.toPlainText() or self.original or (
+                self.description.toPlainText()
+                if self.new_box.isChecked() else "")
+        return pm.guess_kind(text)
+
+    def _read(self, text: str, name: str = "script.py") -> Any:
+        return pm.read(text, name, self.kind(text))
+
+    def _kind_changed(self, _index: int = 0) -> None:
+        self._show_kind()
+        self._show_settings()
+        self._enable()
+
+    def _show_kind(self) -> None:
+        kind = self.kind()
+        self.local_box.setEnabled(kind == pm.TRIGGER)
+        self.kind_said.setText(
+            "makes a trigger-source plugin (Trigger from)"
+            if kind == pm.TRIGGER else
+            "makes a post-processing plugin (runs on recordings)")
 
     def say(self, text: str) -> None:
         """A line for the log, from any thread."""
@@ -283,7 +350,7 @@ class PluginMaker(QDialog):
     def _enable(self) -> None:
         busy = self.busy()
         text = self.after.toPlainText().strip()
-        ready = bool(text) and pm.read(text).ok
+        ready = bool(text) and self._read(text).ok
         has_source = bool(self.original.strip()) or (
             self.new_box.isChecked() and
             bool(self.description.toPlainText().strip()))
@@ -297,6 +364,7 @@ class PluginMaker(QDialog):
         self.stop_btn.setEnabled(busy)
 
     def _after_changed(self) -> None:
+        self._show_kind()
         self.made = None
         self.checked_ok = False
         self._show_settings()
@@ -340,7 +408,8 @@ class PluginMaker(QDialog):
         self.new_box.setChecked(False)
         self.original = text
         self.before.setPlainText(text)
-        contract = pm.read(text, path.name)
+        contract = self._read(text, path.name)
+        self._show_kind()
         if contract.ok:
             self.after.setPlainText(text)
             self.status.setText(
@@ -364,7 +433,7 @@ class PluginMaker(QDialog):
         text = self.after.toPlainText()
         if not text.strip():
             return
-        contract = pm.read(text)
+        contract = self._read(text)
         if not contract.ok:
             item = QTreeWidgetItem(["(not yet)", "", "",
                                     "; ".join(contract.problems)[:200]])
@@ -391,6 +460,8 @@ class PluginMaker(QDialog):
             if self.new_box.isChecked() else ""
         sample = self._sample()
         name = Path(self.script_edit.text()).name
+        kind = self.kind(source or description)
+        local = self.local_box.isChecked()
         box: dict = {}
         self.status.setText("The coder model is working on it…")
         tokens: List[str] = []
@@ -402,16 +473,22 @@ class PluginMaker(QDialog):
                 tokens.clear()
 
         def tester(code: str, contract: Any) -> str:
-            problem, printed = pm.try_script(code, contract,
-                                             recording=sample,
-                                             stop=self._stop)
+            if kind == pm.TRIGGER:
+                problem, printed = pm.try_trigger(code, contract,
+                                                  local_network=local,
+                                                  stop=self._stop)
+            else:
+                problem, printed = pm.try_script(code, contract,
+                                                 recording=sample,
+                                                 stop=self._stop)
             self.say(printed or problem)
             return problem
 
         def work() -> None:
             box["result"] = pm.convert(
                 source, self.actions.chat, name=name,
-                description=description, tester=tester, on_token=on_token,
+                description=description, kind=kind, tester=tester,
+                on_token=on_token,
                 should_stop=self._stop.is_set, say=self.say)
             if tokens:
                 self.say("".join(tokens))
@@ -421,6 +498,10 @@ class PluginMaker(QDialog):
             if result is None:
                 self.status.setText("The conversion failed: see the log.")
                 return
+            if result.script and self.kind_box.currentIndex() == 0:
+                # Auto: keep the kind it was converted as.
+                self.kind_box.setCurrentIndex(
+                    [k for _w, k in KIND_CHOICES].index(kind))
             if result.script:
                 self.after.setPlainText(result.script)
                 if result.contract is not None and result.contract.ok and \
@@ -444,15 +525,28 @@ class PluginMaker(QDialog):
     # -- test -----------------------------------------------------------
     def test(self) -> None:
         code = self.after.toPlainText()
-        contract = pm.read(code)
+        kind = self.kind(code)
+        contract = pm.read(code, kind=kind)
         sample = self._sample()
+        local = self.local_box.isChecked()
         box: dict = {}
-        self.status.setText("Running it on "
-                            f"{sample or 'a simulated 5-picture run'}…")
+        if kind == pm.TRIGGER:
+            self.status.setText(
+                f"Running it for {pm.TRIGGER_TEST_SECONDS:.0f} s with no "
+                f"camera, then Stop…")
+        else:
+            self.status.setText("Running it on "
+                                f"{sample or 'a simulated 5-picture run'}…")
 
         def work() -> None:
-            box["answer"] = pm.try_script(code, contract, recording=sample,
-                                          stop=self._stop)
+            if kind == pm.TRIGGER:
+                box["answer"] = pm.try_trigger(code, contract,
+                                               local_network=local,
+                                               stop=self._stop)
+            else:
+                box["answer"] = pm.try_script(code, contract,
+                                              recording=sample,
+                                              stop=self._stop)
 
         def done() -> None:
             problem, printed = box.get("answer", ("failed", ""))
@@ -467,7 +561,8 @@ class PluginMaker(QDialog):
         name = self.name_edit.text().strip()
         try:
             folder = pm.package(code, name, pm.vault_folder(
-                self.actions.vault_dir))
+                self.actions.vault_dir), kind=self.kind(code),
+                local_network=self.local_box.isChecked())
         except (ValueError, OSError) as exc:
             self.status.setText(f"Not made: {exc}")
             return
