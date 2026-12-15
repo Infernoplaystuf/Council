@@ -286,6 +286,14 @@ same list.
   optional "EVK4 view" plugin (`typhon_plugins/evk_view/`) and the settings
   check `check_evk.bat` / `python -m typhon_plugins.prophesee.evk_check`:
   `docs/handoff/typhon_evk_settings_log_2026-12-09.md`.
+- An EVK4 recording cut into layers (2026-12-14): the EVK4's Trigger In
+  switched on by the Prophesee plugin (`typhon_plugins/prophesee/layers.py`,
+  edges counted live, a `layer_signal` end-record block), the optional
+  "EVK4 layers" plugin (`typhon_plugins/evk_layers/`: pulse or gate signal,
+  the EVK4's inverted polarity, cut each run when it stops), and the cutter
+  `council_core/event_layers.py` (a .raw or .npz, an MP4 and a row of
+  `layers.csv` per layer in `<run>_layers/`; the Melt-Pool tab takes
+  `layers.csv`): `docs/typhon_evk_layers.md`.
 - Post-processing plugins made from a plain Python script (`SETTINGS`,
   `NEEDS`, `INPUT`, `process(recording, output, settings, report)`; the
   kit `typhon_plugin_api/postprocess.py`, its window and its child

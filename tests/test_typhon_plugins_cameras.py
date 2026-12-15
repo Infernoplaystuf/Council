@@ -238,14 +238,14 @@ def test_the_three_camera_plugins_declare_the_designs_capabilities():
     assert "restartable" not in got["typhon.prophesee"]
     assert got["typhon.simulated"] >= {"frames", "events"}
     m = pm.read(BUILTIN / "prophesee", builtin=True)
-    # run_hooks: its settings log (Andy, 9 December 2026)
-    # run_hooks: its settings log (Andy, 9 December 2026)
+    # run_hooks: its settings log (Andy, 9 December 2026) and its layer
+    # signal's end-record block (14 December 2026)
     assert m.contributes == ("review_source", "setup", "run_hooks")
     for pid in CAMERA_PLUGINS:
         m = pm.read(BUILTIN / pid.split(".")[1], builtin=True)
         assert m.python == (), "an SDK is said by available(), not refused"
         assert m.kind == "camera" and m.version == (
-            "0.4.0" if pid == "typhon.prophesee" else "0.2.0")
+            "0.5.0" if pid == "typhon.prophesee" else "0.2.0")
 
 
 # ======================================================================
