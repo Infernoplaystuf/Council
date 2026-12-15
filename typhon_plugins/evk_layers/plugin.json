@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "typhon.evk_layers",
+  "short": "evklayers",
+  "name": "EVK4 layers",
+  "version": "0.1.0",
+  "api": "1.0",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:EvkLayersPlugin",
+  "needs": [],
+  "python": [],
+  "contributes": [
+    "panel",
+    "run_hooks"
+  ],
+  "files": [],
+  "network": "none"
+}

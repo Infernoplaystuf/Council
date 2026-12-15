@@ -103,6 +103,10 @@ _REEXPORTS: Dict[str, Tuple[str, str]] = {
     # the EVK4 live view's density picture (council_core/event_density.py,
     # 10 December 2026): numpy, which a plugin's folder may not import
     "event_density": ("council_core.event_density", "density"),
+    # an EVK4 recording cut into layers by its Trigger In edges
+    # (council_core/event_layers.py, 14 December 2026): numpy, OpenCV and
+    # the SDK; event_layers() below hands the plugin the whole module
+    "split_layers": ("council_core.event_layers", "split_recording"),
     # the Basler homography plugin (council_core/homography.py and the
     # display-only view stages of council_core/live_display.py, 14
     # December 2026): numpy and OpenCV, which a plugin's folder may not
@@ -113,7 +117,7 @@ _REEXPORTS: Dict[str, Tuple[str, str]] = {
 }
 
 __all__ = sorted([*_REEXPORTS, "classifier_library", "classifier_picker",
-                  "event_analysis", "homography"])
+                  "event_analysis", "event_layers", "homography"])
 
 
 def classifier_library() -> Any:
@@ -141,6 +145,15 @@ def event_analysis() -> Any:
     import importlib
 
     return importlib.import_module("council_core.event_analysis")
+
+
+def event_layers() -> Any:
+    """council_core.event_layers: an EVK4 recording cut into one file and
+    one video per layer, by the layer signal's Trigger In edges, which
+    typhon.evk_layers runs."""
+    import importlib
+
+    return importlib.import_module("council_core.event_layers")
 
 
 def homography() -> Any:

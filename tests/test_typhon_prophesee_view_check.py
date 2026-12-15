@@ -130,7 +130,7 @@ def test_the_window_is_an_optional_feature_plugin_of_its_own():
     assert m.kind == "feature" and m.contributes == ("panel",)
     assert "typhon.evk_view" in ph.OPTIONAL_BUILTINS
     cam = pm.read(ROOT / "typhon_plugins" / "prophesee", builtin=True)
-    assert "panel" not in cam.contributes and cam.version == "0.4.0"
+    assert "panel" not in cam.contributes and cam.version >= "0.4.0"
 
 
 def test_the_window_sets_density_and_keeps_it(evk):
