@@ -771,7 +771,8 @@ pass, and neither does a `look()` that can only return `None` or `False`
 (it would be sent live pictures for nothing). For trigger and
 post-processing scripts alike, the check also refuses a name the script
 uses but never imports or defines (a forgotten `import cv2` on a branch a
-test never reaches) and a package it imports that `NEEDS` leaves out (the
+test never reaches, or one imported only in the `if __name__ == "__main__":`
+block, which Typhon never runs) and a package it imports that `NEEDS` leaves out (the
 standard library, and imports inside `try: ... except ImportError`, are
 fine; `NEEDS` takes pip names, so `cv2` is `opencv-python` and `PIL` is
 `pillow`). The

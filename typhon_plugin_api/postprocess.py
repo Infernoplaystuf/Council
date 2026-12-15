@@ -452,46 +452,82 @@ def unlisted_imports(tree: Optional[ast.AST], needs: Iterable[str]
     return out
 
 
+def _main_blocks(tree: ast.Module) -> List[ast.If]:
+    """The top-level  if __name__ == "__main__":  blocks."""
+    out = []
+    for node in tree.body:
+        test = getattr(node, "test", None)
+        if isinstance(node, ast.If) and isinstance(test, ast.Compare) and \
+                isinstance(test.left, ast.Name) and \
+                test.left.id == "__name__" and any(
+                    isinstance(c, ast.Constant) and c.value == "__main__"
+                    for c in test.comparators):
+            out.append(node)
+    return out
+
+
+def _bound(nodes: Iterable[ast.AST]) -> set:
+    """Every name bound anywhere under `nodes`."""
+    bound = set()
+    for top in nodes:
+        for node in ast.walk(top):
+            if isinstance(node, ast.Name) and isinstance(
+                    node.ctx, (ast.Store, ast.Del)):
+                bound.add(node.id)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                   ast.ClassDef)):
+                bound.add(node.name)
+            elif isinstance(node, ast.arg):
+                bound.add(node.arg)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for a in node.names:
+                    bound.add((a.asname or a.name).split(".")[0])
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                bound.add(node.name)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                bound.update(node.names)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+                bound.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                bound.add(node.rest)
+    return bound
+
+
 def undefined_names(tree: Optional[ast.AST]) -> List[str]:
-    """Names the script uses but never imports, defines or assigns
-    anywhere (a forgotten `import cv2` fails only on the branch that uses
-    it, which a test may not reach). Deliberately loose: a name bound
-    anywhere in the file counts as defined everywhere."""
-    if tree is None or any(isinstance(n, ast.ImportFrom) and any(
-            a.name == "*" for a in n.names) for n in ast.walk(tree)):
+    """Names the script uses but never imports, defines or assigns (a
+    forgotten `import cv2` fails only on the branch that uses it, which a
+    test may not reach). Deliberately loose: a name bound anywhere in the
+    file counts as defined everywhere, except that what only the
+    if __name__ == "__main__": block binds does not count for the rest
+    (Typhon never runs that block)."""
+    if not isinstance(tree, ast.Module) or any(
+            isinstance(n, ast.ImportFrom) and any(a.name == "*"
+                                                  for a in n.names)
+            for n in ast.walk(tree)):
         return []
-    bound = set(dir(builtins)) | {"__file__", "__name__", "__doc__",
+    mains = _main_blocks(tree)
+    rest = [n for n in tree.body if n not in mains]
+    known = set(dir(builtins)) | {"__file__", "__name__", "__doc__",
                                   "__spec__", "__builtins__", "__loader__",
                                   "__package__"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store,
-                                                                ast.Del)):
-            bound.add(node.id)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
-                               ast.ClassDef)):
-            bound.add(node.name)
-        elif isinstance(node, ast.arg):
-            bound.add(node.arg)
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for a in node.names:
-                bound.add((a.asname or a.name).split(".")[0])
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            bound.add(node.name)
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            bound.update(node.names)
-        elif isinstance(node, ast.MatchAs) and node.name:
-            bound.add(node.name)
-        elif isinstance(node, ast.MatchStar) and node.name:
-            bound.add(node.name)
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            bound.add(node.rest)
+    bound = known | _bound(rest)
+    in_main = bound | _bound(mains)
     missing: List[str] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) \
-                and node.id not in bound and node.id not in missing:
-            missing.append(node.id)
-    return [f"{name} is used but never imported or defined"
-            for name in missing]
+    only_main: List[str] = []
+    for part, names in ((rest, bound), (mains, in_main)):
+        for top in part:
+            for node in ast.walk(top):
+                if isinstance(node, ast.Name) and isinstance(
+                        node.ctx, ast.Load) and node.id not in names:
+                    if node.id in in_main and node.id not in only_main:
+                        only_main.append(node.id)
+                    elif node.id not in in_main and node.id not in missing:
+                        missing.append(node.id)
+    return ([f"{name} is used but never imported or defined"
+             for name in missing] +
+            [f"{name} is only imported or defined in the "
+             f"if __name__ == \"__main__\": block, which Typhon never "
+             f"runs: import or define it at the top" for name in only_main])
 
 
 def read_contract(source: Any, filename: str = "script.py") -> Contract:

@@ -159,7 +159,7 @@ def read_trigger_contract(source: Any, filename: str = "script.py"
     parts = pp.read_parts(source, filename)
     if parts.tree is None:
         return TriggerContract(parts.name, problems=tuple(parts.problems))
-    problems = parts.problems
+    problems = parts.problems         # parts.takes() below adds to it too
     name = parts.name
     source_name = name
     if "SOURCE" in parts.names:
@@ -196,6 +196,12 @@ def read_trigger_contract(source: Any, filename: str = "script.py"
                    *PICTURE_SIZE_RANGE, whole=True)
     rate = _number(parts, "PICTURE_RATE", PICTURE_RATE_DEFAULT,
                    *PICTURE_RATE_RANGE, whole=False)
+    # The package-in-NEEDS problems go last, and never for a camera
+    # library: the camera rule says to remove it, not to list it.
+    later = [p for p in problems if p.startswith(_IMPORTS_PROBLEM)
+             and not _camera_name(p[len(_IMPORTS_PROBLEM):].split(" ")[0])]
+    problems = [p for p in problems
+                if not p.startswith(_IMPORTS_PROBLEM)] + later
     return TriggerContract(
         name=name, description=parts.description, fields=tuple(parts.fields),
         needs=parts.needs, input="any", has_process=False,
@@ -212,6 +218,10 @@ CAMERA_MODULES = ("pypylon", "pylon", "harvesters", "genicam", "metavision",
                   "picamera", "picamera2", "pycromanager", "egrabber")
 #: Calls that open a camera through a library that is otherwise allowed.
 CAMERA_CALLS = ("VideoCapture",)
+
+
+#: How postprocess.unlisted_imports words its problems.
+_IMPORTS_PROBLEM = "it imports "
 
 
 def _camera_name(module: str) -> str:

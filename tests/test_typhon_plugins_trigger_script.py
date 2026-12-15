@@ -598,3 +598,36 @@ def test_every_package_imported_is_in_needs(imports, needs, ok):
     assert c.ok is ok, c.problems
     if not ok:
         assert "NEEDS does not list 'numpy'" in c.problems[0]
+
+
+def test_a_camera_import_is_never_said_to_belong_in_needs():
+    c = ts.read_trigger_contract(_PLAIN.replace(
+        "SETTINGS", "from pypylon import pylon\nimport numpy\nSETTINGS"))
+    assert not any("'pypylon'" in p for p in c.problems), c.problems
+    assert "drives the camera itself" in c.problems[0]
+    assert "NEEDS does not list 'numpy'" in c.problems[-1], \
+        "the package problems come last"
+
+
+def test_an_import_only_in_the_main_block_does_not_count():
+    """Granite's second try imported cv2 only under __main__, which Typhon
+    never runs; look() would fail on the first colour picture."""
+    text = _PLAIN.replace("SETTINGS", "NEEDS = ['opencv-python']\nSETTINGS") + """
+
+def look(picture, settings, report=print):
+    if picture.ndim == 3:
+        picture = cv2.cvtColor(picture, 6)
+    return picture.max() > 200
+
+
+if __name__ == "__main__":
+    import cv2
+    print(look(cv2.imread("x.png"), {}))
+"""
+    c = ts.read_trigger_contract(text)
+    assert any(p.startswith("cv2 is only imported or defined in the if "
+                            "__name__") for p in c.problems), c.problems
+    moved = text.replace("    import cv2\n", "").replace(
+        "NEEDS =", "import cv2\nNEEDS =", 1)
+    assert ts.read_trigger_contract(moved).ok, \
+        ts.read_trigger_contract(moved).problems
