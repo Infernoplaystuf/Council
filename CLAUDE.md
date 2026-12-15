@@ -306,7 +306,9 @@ same list.
   `docs/typhon_camera_plugins.md` section 11.1.
 - The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
   of a triggered run kept in memory, and the ones around each serial
-  message saved, with a max frame and a 32-bit sum frame; the serial port
+  message saved, with a max frame and a 32-bit sum frame; or every frame
+  from a start to a stop, from two serial messages or a camera input line
+  going on then off, streamed to disk; the serial port
   set per machine, the baud rate an editable drop-down; Triggering's gate
   wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
   every frame): `docs/typhon_buffer_pick.md`.
