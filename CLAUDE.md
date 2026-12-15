@@ -286,6 +286,14 @@ same list.
   optional "EVK4 view" plugin (`typhon_plugins/evk_view/`) and the settings
   check `check_evk.bat` / `python -m typhon_plugins.prophesee.evk_check`:
   `docs/handoff/typhon_evk_settings_log_2026-12-09.md`.
+- An EVK4 recording cut into layers (2026-12-14): the EVK4's Trigger In
+  switched on by the Prophesee plugin (`typhon_plugins/prophesee/layers.py`,
+  edges counted live, a `layer_signal` end-record block), the optional
+  "EVK4 layers" plugin (`typhon_plugins/evk_layers/`: pulse or gate signal,
+  the EVK4's inverted polarity, cut each run when it stops), and the cutter
+  `council_core/event_layers.py` (a .raw or .npz, an MP4 and a row of
+  `layers.csv` per layer in `<run>_layers/`; the Melt-Pool tab takes
+  `layers.csv`): `docs/typhon_evk_layers.md`.
 - Post-processing plugins made from a plain Python script (`SETTINGS`,
   `NEEDS`, `INPUT`, `process(recording, output, settings, report)`; the
   kit `typhon_plugin_api/postprocess.py`, its window and its child
@@ -296,6 +304,15 @@ same list.
   the coder model, testing, packaging, checking and installing it; an
   approved one a tick box in Export app…, `app_export.dropin_plugins`):
   `docs/typhon_camera_plugins.md` section 11.1.
+- The Basler homography plugin (`typhon_plugins/homography/`: a dot-grid
+  homography per camera, the corrected picture in its own window and, ticked,
+  in the main view / pop-outs / Multicam tiles through the display-only view
+  stage of `council_core/live_display.py`, raw pictures saved, each Start
+  writing `<build>/homography/<camera>_homography.json` for the saved
+  pictures plus `index.csv`; the frame tap the Basler and simulated plugins
+  attach, `typhon_plugins/homography/tap.py`; the maths and the batch
+  command `python -m council_core.homography`; the DREAM3D-NX filter
+  `tools/dream3d/TyphonHomography/`): `docs/typhon_homography.md`.
 - The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
   of a triggered run kept in memory, and the ones around each serial
   message saved, with a max frame and a 32-bit sum frame; the serial port

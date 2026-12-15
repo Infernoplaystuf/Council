@@ -41,6 +41,13 @@ switch and the numbers are in the optional "EVK4 view" plugin's window
 (evk_check.py: `python -m typhon_plugins.prophesee.evk_check`, or
 check_evk.bat in an exported app) tells whether each setting reaches the
 camera, by the event rate before and after it.
+
+THE LAYER SIGNAL (Andy, 14 December 2026)
+Each EVK4 it opens is followed by layers.py: with "Record the layer
+signal" ticked in the optional "EVK4 layers" plugin's window
+(typhon_plugins/evk_layers), its Trigger In is switched on, so the edges of
+a layer signal are recorded in the .raw, and counted live. Switched again
+at each Start, and its state and edge count go in the run's end record.
 """
 from __future__ import annotations
 
@@ -50,7 +57,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
 
-from . import settings_log, view
+from . import layers, settings_log, view
 
 #: The settings groups an EVK4 describes (EvkSettings).
 GROUPS = ("Biases", "Event rate controller", "Anti-flicker",
@@ -104,6 +111,9 @@ class PropheseePlugin:
             = weakref.WeakKeyDictionary()
         #: The run's logs: run name -> [Watch].
         self._logging: Dict[str, List[settings_log.Watch]] = {}
+        #: The run's layer signal: camera slot -> (its Trigger In, the
+        #: edges it had seen at Start).
+        self._layer_edges: Dict[str, Tuple[Any, int]] = {}
 
     def activate(self, ctx: api.PluginContext) -> None:
         self.ctx = ctx
@@ -135,6 +145,7 @@ class PropheseePlugin:
             view.View(device).attach()
         except Exception:                                 # noqa: BLE001
             pass                    # the usual picture: never in the way
+        layers.follow(device)       # Trigger In: never in the way either
         return device
 
     # -- the settings log (settings_log) -------------------------------------
@@ -196,11 +207,39 @@ class PropheseePlugin:
             started.append(made)
         if started:
             self._logging[run.run] = started
+        self._start_layer_signal(run)
 
-    def on_run_finished(self, run: Any) -> None:
-        """The run has stopped: every setting again, the logs closed."""
+    def _start_layer_signal(self, run: Any) -> None:
+        """Trigger In as the layers window says, on each EVK4 of the run;
+        its edges counted from here."""
+        if not layers.STATE.on:
+            return
+        self._layer_edges = {}
+        handles = self.ctx.cameras() if self.ctx is not None else {}
+        for device, watch in list(layers.WATCHES.items()):
+            name = next((slot for slot, handle in dict(handles).items()
+                         if slot in run.folders and _same_camera(
+                             getattr(device, "info", None),
+                             getattr(handle, "info", None))), None)
+            if name is None:
+                continue
+            if not watch.apply():
+                self._say(f"EVK4 layer signal ({name}): "
+                          f"{watch.problem or 'Trigger In is not on'}; the "
+                          f"run records without layer edges")
+            self._layer_edges[name] = (watch, watch.edges)
+
+    def on_run_finished(self, run: Any) -> Optional[Dict[str, Any]]:
+        """The run has stopped: every setting again, the logs closed; the
+        layer signal's state in the end record."""
         self._stop_logs(run.run)
-        return None
+        seen, self._layer_edges = self._layer_edges, {}
+        if not seen:
+            return None
+        return {"layer_signal": {
+            name: {"trigger_in": watch.enabled,
+                   "edges": max(0, watch.edges - before)}
+            for name, (watch, before) in seen.items()}}
 
     def _stop_logs(self, run: str) -> None:
         for made in self._logging.pop(run, []):

@@ -67,6 +67,53 @@ def _executor() -> Any:
         return _EXECUTOR
 
 
+# ======================================================================
+# Display-only view stages (Andy, 14 December 2026: the Basler homography
+# plugin, "the viewer should show the homography corrected image but saves
+# the raw images")
+# ======================================================================
+#: Callables `stage(image, meta) -> picture or None`, asked for every live
+#: frame a viewer is about to show (the main live view, a pop-out's Live,
+#: a Multicam tile), in the order added. A picture returned is shown
+#: INSTEAD of the frame; None leaves the frame as it is. Only what is
+#: SHOWN changes: the frame, its meta and everything saved are the
+#: camera's own. A stage that raises is passed over for that frame (a
+#: viewing aid never costs the live view). Added by built-in plugins
+#: (typhon_plugins/homography), never by a plugin from someone else.
+_VIEW_STAGES: list = []
+_STAGES_LOCK = threading.Lock()
+
+
+def add_view_stage(stage: Any) -> None:
+    """Show live frames through `stage` (once; again is a no-op)."""
+    with _STAGES_LOCK:
+        if stage not in _VIEW_STAGES:
+            _VIEW_STAGES.append(stage)
+
+
+def remove_view_stage(stage: Any) -> None:
+    with _STAGES_LOCK:
+        if stage in _VIEW_STAGES:
+            _VIEW_STAGES.remove(stage)
+
+
+def view_stage(image: Any, meta: Any = None) -> Any:
+    """`image` as the view stages would have it shown: the first picture a
+    stage returns, else `image` itself."""
+    if not _VIEW_STAGES or image is None:
+        return image
+    with _STAGES_LOCK:
+        stages = list(_VIEW_STAGES)
+    for stage in stages:
+        try:
+            out = stage(image, meta or {})
+        except Exception:                                 # noqa: BLE001
+            continue
+        if out is not None:
+            return out
+    return image
+
+
 class DisplayPrep:
     """Turns frames into what a canvas can wrap without copying.
 
@@ -98,6 +145,12 @@ class DisplayPrep:
         data = image
         if data is None:
             return None
+        staged = view_stage(data, meta)
+        if staged is not data:
+            # A view stage's picture (made for the screen, at its own
+            # size): Downsample's averaging is not for it.
+            data = staged
+            meta = None
         if meta and meta.get("reduce"):
             from . import reduce
 

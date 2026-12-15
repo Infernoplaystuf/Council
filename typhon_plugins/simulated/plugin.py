@@ -30,6 +30,8 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
 
+from ..homography import tap
+
 #: The environment variable that chooses the simulated cameras.
 SIM_ENV = "COUNCIL_SIM_CAMERAS"
 #: The kinds a simulated camera can be.
@@ -75,7 +77,11 @@ class SimulatedPlugin:
         if getattr(info, "kind", "") not in KINDS:
             raise api.CameraError(f"a simulated camera is a frame or an event "
                                   f"camera, not {info.kind!r}")
-        return builtin.SyntheticBackend().open(info)
+        device = builtin.SyntheticBackend().open(info)
+        if getattr(info, "kind", "") == "frame":
+            # the homography plugin's frame tap, as on a Basler
+            tap.attach(device)
+        return device
 
     def capabilities(self, device: Any) -> FrozenSet[str]:
         """What the opened camera says of itself, and a software trigger

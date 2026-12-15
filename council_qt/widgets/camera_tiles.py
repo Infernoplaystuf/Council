@@ -127,7 +127,9 @@ class _Cell(QFrame):
         if frame is None or now - self._drawn < 1 / GRID_HZ:
             return
         size = self.picture.size()
-        image = small_image(getattr(frame, "image", None),
+        from council_core.live_display import view_stage
+        image = small_image(view_stage(getattr(frame, "image", None),
+                                       getattr(frame, "meta", None)),
                             size.width(), size.height())
         if image is None:
             return
