@@ -515,6 +515,12 @@ class PluginMaker(QDialog):
                 self.status.setText(
                     f"Converted {how} and it ran. Check the two sides and "
                     f"the settings found, then Make plugin.")
+            elif result.untested:
+                how = (f"in {result.rounds} round(s)" if result.used_model
+                       else "with no model")
+                self.status.setText(
+                    f"Converted {how}, but not run: "
+                    f"{result.problem.splitlines()[0][len(pm.NOT_TESTED):]}")
             else:
                 self.status.setText(
                     f"Not done after {result.rounds} round(s): "
@@ -583,8 +589,15 @@ class PluginMaker(QDialog):
                 return
             self.say(result.output)
             self.checked_ok = bool(result.ok)
+            skipped = [line.strip()[len("SKIP"):].strip() for line in
+                       str(result.output or "").splitlines()
+                       if line.strip().startswith("SKIP ")]
             self.status.setText(
-                f"{folder.name} passed the check: Install into Typhon."
+                (f"{folder.name} passed the check, but some of it was not "
+                 f"run here ({skipped[0]}): install what it needs, then "
+                 f"Make plugin again before you trust it."
+                 if skipped else
+                 f"{folder.name} passed the check: Install into Typhon.")
                 if result.ok else
                 f"{folder.name} did not pass the check: see the log. Fix the "
                 f"script on the right and Make plugin again.")

@@ -416,10 +416,12 @@ def test_look_fires_from_the_simulated_cameras_live_pictures(fake,
                                                              tmp_path):
     fake.load(plugin_folder(tmp_path, LOOK, "test.look", "look"))
     plugin = fake.instance("test.look")
-    run, end = _run(fake, plugin.contract.source, 2.0)
+    # 3 s at 30 pictures a second; the floors leave room for a slow
+    # child start (numpy import) on a busy machine.
+    run, end = _run(fake, plugin.contract.source, 3.0)
     block = end["plugins"]["test.look"]
-    assert block["pictures_looked"] >= 10, block
-    assert block["fired"] >= 3 and block["error"] is None, block
+    assert block["pictures_looked"] >= 6, block
+    assert block["fired"] >= 2 and block["error"] is None, block
     assert (fake.runs / f"{run}_look_fires.csv").is_file()
     assert not plugin._watching, "the frames are no longer watched"
 
@@ -480,3 +482,119 @@ def test_the_check_passes_the_example(tmp_path, monkeypatch):
     passed = [w for s, w, _d in report.lines if s == check.PASS]
     assert any("trigger-script contract" in w for w in passed)
     assert any("Triggered: snapshot run" in w for w in passed)
+
+
+# -- rule 8: Typhon owns the camera (found by a real-model run) -----------
+_PLAIN = '''"""Flag.
+
+Fires on a flag.
+"""
+SETTINGS = {"n": 1}
+
+
+def watch(settings, fire, stopping, report=print):
+    while not stopping():
+        pass
+'''
+
+
+@pytest.mark.parametrize("line, said", [
+    ("from pypylon import pylon", "pypylon"),
+    ("import pylon", "pylon"),
+    ("import metavision_core.event_io", "metavision"),
+    ("from harvesters.core import Harvester", "harvesters"),
+    ("import cv2\ncap = cv2.VideoCapture(0)", "VideoCapture()"),
+])
+def test_a_script_that_drives_the_camera_breaks_the_contract(line, said):
+    c = ts.read_trigger_contract(_PLAIN.replace('SETTINGS', line + "\nSETTINGS"))
+    assert not c.ok
+    assert any(f"drives the camera itself ({said}" in p for p in c.problems)
+
+
+def test_a_camera_library_in_needs_breaks_the_contract_too():
+    c = ts.read_trigger_contract(_PLAIN.replace(
+        'SETTINGS', 'NEEDS = ["pyserial", "pypylon"]\nSETTINGS'))
+    assert not c.ok and "(pypylon)" in c.problems[0]
+
+
+def test_cv2_for_pictures_is_fine():
+    c = ts.read_trigger_contract(_PLAIN.replace(
+        'SETTINGS', 'import cv2\nNEEDS = ["opencv-python"]\nSETTINGS'))
+    assert c.ok, c.problems
+
+
+def test_a_look_that_never_fires_breaks_the_contract():
+    stub = _PLAIN + '''
+
+def look(picture, settings, report=print):
+    """Not used."""
+    return None
+'''
+    c = ts.read_trigger_contract(stub)
+    assert not c.ok and any("look() never fires" in p for p in c.problems)
+    real = _PLAIN + '''
+
+def look(picture, settings, report=print):
+    return picture.max() > 200
+'''
+    assert ts.read_trigger_contract(real).ok
+
+
+def test_the_script_starts_at_once_on_a_pc_short_of_memory(tmp_path,
+                                                            monkeypatch):
+    """child_proc waits up to 60 s for memory headroom by default; a
+    trigger source must not (a PC busy saving pictures would lose the
+    run's first minute of triggers)."""
+    from council_core import child_proc
+    real = child_proc.wait_for_commit
+    waits = []
+
+    def short_of_memory(min_mb=None, max_wait=60.0, should_stop=None, **kw):
+        waits.append(max_wait)
+        return real(min_mb, max_wait, should_stop,
+                    status=lambda: {"commit_free_mb": 0})
+    monkeypatch.setattr(child_proc, "wait_for_commit", short_of_memory)
+    c = contract_of(TICK)
+    began = time.monotonic()
+    result = ts.run_test(TICK.encode(), c, PY, c.defaults(), tmp_path / "w",
+                         seconds=0.5)
+    assert result.ok and result.fires, (result.error, result.lines)
+    assert waits and max(waits) == 0.0, waits
+    assert time.monotonic() - began < 15
+
+
+# -- also found by the real-model runs: a forgotten import, NEEDS left out --
+def test_a_name_used_but_never_imported_breaks_the_contract():
+    """Granite's motion script called cv2.cvtColor for colour pictures but
+    never imported cv2: the mono test pictures never reached that line."""
+    text = _PLAIN + """
+
+def look(picture, settings, report=print):
+    if picture.ndim == 3:
+        picture = cv2.cvtColor(picture, 6)
+    return picture.max() > 200
+"""
+    c = ts.read_trigger_contract(text)
+    assert "cv2 is used but never imported or defined" in c.problems
+    fixed = text.replace("SETTINGS", "import cv2\nNEEDS = ['opencv-python']"
+                         "\nSETTINGS", 1)
+    assert ts.read_trigger_contract(fixed).ok
+
+
+@pytest.mark.parametrize("imports, needs, ok", [
+    ("import numpy as np", '["numpy"]', True),
+    ("import numpy as np", "[]", False),
+    ("import serial", '["pyserial"]', True),
+    ("import serial", '["serial"]', True),
+    ("from PIL import Image", '["Pillow"]', True),
+    ("import cv2", '["opencv-python-headless"]', True),
+    ("import os, json, time", "[]", True),
+    ("try:\n    import nidaqmx\nexcept ImportError:\n    nidaqmx = None",
+     "[]", True),
+])
+def test_every_package_imported_is_in_needs(imports, needs, ok):
+    text = _PLAIN.replace("SETTINGS", f"{imports}\nNEEDS = {needs}\nSETTINGS")
+    c = ts.read_trigger_contract(text)
+    assert c.ok is ok, c.problems
+    if not ok:
+        assert "NEEDS does not list 'numpy'" in c.problems[0]

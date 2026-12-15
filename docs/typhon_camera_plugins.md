@@ -764,6 +764,17 @@ time the script calls `fire()`, Typhon fires the cameras exactly as for
 the PLC trigger or Capture now. In a Triggered: exact run that is the
 camera's software trigger; in a snapshot or record run it is the frames
 Typhon saves. The script never opens the camera: Typhon owns it. The
+contract check enforces that: a script that imports a camera library
+(`pypylon`, `harvesters`, Metavision, `PySpin`, `vmbpy`, `ids_peak` and
+the like), lists one in `NEEDS` or calls `cv2.VideoCapture` does not
+pass, and neither does a `look()` that can only return `None` or `False`
+(it would be sent live pictures for nothing). For trigger and
+post-processing scripts alike, the check also refuses a name the script
+uses but never imports or defines (a forgotten `import cv2` on a branch a
+test never reaches) and a package it imports that `NEEDS` leaves out (the
+standard library, and imports inside `try: ... except ImportError`, are
+fine; `NEEDS` takes pip names, so `cv2` is `opencv-python` and `PIL` is
+`pillow`). The
 worked example is
 [`examples/typhon_plugins/example_trigger/`](../examples/typhon_plugins/example_trigger/)
 (one trigger each time a new file lands in a folder; standard library
@@ -903,7 +914,12 @@ into `fire()` or `look()`, move ports, thresholds and timings into
 `SETTINGS`, and keep a `__main__` block. The copy is run for 5 s with no
 camera (simulated pictures for `look()`) and must return within 1 s of
 Stop; a script that fired nothing is allowed but said, as the test has no
-real sensor. **New from a description** with Kind **Trigger** writes one
+real sensor. When packages in `NEEDS` are not installed in the Python
+it tests with, the maker stops there (another model round cannot install
+them) and says **not run** with the `pip install` line; the same goes for
+post-processing scripts. Make plugin then says when the check skipped
+running the script, so a plugin that was never run is not taken for a
+tested one. **New from a description** with Kind **Trigger** writes one
 from scratch. Tick **A trigger script may reach the local network** for
 `"camera-link"`. Make plugin and Install work as in 11.1.
 

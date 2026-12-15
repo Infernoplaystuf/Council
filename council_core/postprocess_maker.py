@@ -216,8 +216,12 @@ the camera and fires it. It has, at its top level:
        a second. Return True (or a short note) to fire, None / False not.
        Keep it fast. Then also set PICTURE_SIZE = 320 and PICTURE_RATE = 10
        (or what the script needs) and put "numpy" in NEEDS.
+   Write look() ONLY when the original decided from its pictures; a timer
+   or an outside signal needs watch() alone.
 8. NEVER open, configure or trigger the camera (pypylon, Metavision,
-   cv2.VideoCapture, harvesters...): Typhon owns it. Every place the
+   cv2.VideoCapture, harvesters...): Typhon owns it. Do not import those
+   libraries or put them in NEEDS, and drop exposure, gain and trigger
+   mode settings. Every place the
    original triggers or grabs from the camera becomes fire(); grabbing
    frames to decide becomes look(). Drop the code that saves pictures:
    Typhon saves them.
@@ -374,6 +378,8 @@ class Conversion:
     notes: List[str] = field(default_factory=list)
     problem: str = ""
     test_output: str = ""
+    untested: bool = False     # it follows the contract, but the test
+    #                            could not run here (its NEEDS are missing)
 
     @property
     def ok(self) -> bool:
@@ -444,6 +450,7 @@ def convert(source: str, chat: Chat, *, name: str = "",
                 result.test_output = problem
                 if problem:
                     result.problem = problem
+                    result.untested = problem.startswith(NOT_TESTED)
             return result
     elif not description.strip():
         result.problem = "give a script or a description"
@@ -482,6 +489,14 @@ def convert(source: str, chat: Chat, *, name: str = "",
                     else "Testing it on a recording…")
                 problem = tester(code, contract)
                 result.test_output = problem
+                if problem.startswith(NOT_TESTED):
+                    # Not the model's fault: another round cannot install
+                    # a package. The user installs it and presses Test.
+                    result.problem, result.untested = problem, True
+                    note = _FENCE.sub("", be.prose(str(reply or ""))).strip()
+                    if note:
+                        result.notes.append(note[:600])
+                    return result
         note = _FENCE.sub("", be.prose(str(reply or ""))).strip()
         if note:
             result.notes.append(note[:600])
@@ -567,6 +582,10 @@ def try_script(script: str, contract: pp.Contract, *,
     a temporary folder."""
     if recording is None and contract.input == "events":
         return "", "(not run: an events script needs a sample recording)"
+    python = python or pp.default_python()
+    missing = not_installed(contract, python)
+    if missing:
+        return missing, missing
     with tempfile.TemporaryDirectory(prefix="pp_make_") as tmp:
         base = Path(tmp)
         if recording is None:
@@ -577,8 +596,8 @@ def try_script(script: str, contract: pp.Contract, *,
             run = pp.Recording(rec_path).run
         out = base / "output"
         out.mkdir()
-        job = pp.Job(rec_path, run, out, contract.defaults(),
-                     python or pp.default_python(), "test")
+        job = pp.Job(rec_path, run, out, contract.defaults(), python,
+                     "test")
         if stop is not None:
             job.stop = stop               # the caller's Stop ends it too
         import threading
@@ -601,6 +620,26 @@ def try_script(script: str, contract: pp.Contract, *,
                 printed)
 
 
+#: How a tester's answer starts when the script could not be run here
+#: because packages in its NEEDS are missing (convert stops: no model round
+#: can fix that).
+NOT_TESTED = "Not tested: "
+
+
+def not_installed(contract: pp.Contract, python: str) -> str:
+    """'' when every NEEDS package is in `python`; else the NOT_TESTED
+    problem saying what to install where."""
+    if not contract.needs:
+        return ""
+    missing, said = pp.check_needs(python, contract.needs)
+    if not missing:
+        return ""
+    install = " ".join(m.split("|")[0] for m in missing)
+    return (f"{NOT_TESTED}{', '.join(missing)} not installed in {python} "
+            f"({said}). Install it there (pip install {install}) and press "
+            f"Test, or set the Python that has it.")
+
+
 def try_trigger(script: str, contract: pp.Contract, *, python: str = "",
                 seconds: float = TRIGGER_TEST_SECONDS,
                 local_network: bool = False,
@@ -615,9 +654,13 @@ def try_trigger(script: str, contract: pp.Contract, *, python: str = "",
     if not contract.ok:
         return ("It does not follow the contract:\n- " +
                 "\n- ".join(contract.problems), "")
+    python = python or pp.default_python()
+    missing = not_installed(contract, python)
+    if missing:
+        return missing, missing
     with tempfile.TemporaryDirectory(prefix="pp_make_trigger_") as tmp:
         result = ts.run_test(
-            script.encode("utf-8"), contract, python or pp.default_python(),
+            script.encode("utf-8"), contract, python,
             contract.defaults(), Path(tmp) / "work", seconds=seconds,
             network="camera-link" if local_network else "none",
             should_stop=stop.is_set if stop is not None else None)

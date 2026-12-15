@@ -187,6 +187,11 @@ def read_trigger_contract(source: Any, filename: str = "script.py"
             problems.append("the script has no watch(settings, fire, "
                             "stopping) or look(picture, settings) function "
                             "at its top level")
+    problems.extend(camera_problems(parts.tree, parts.needs))
+    if has_look and _never_fires(parts.function("look")):
+        problems.append("look() never fires (it only returns None or "
+                        "False): remove it, or Typhon sends it live "
+                        "pictures for nothing")
     size = _number(parts, "PICTURE_SIZE", PICTURE_SIZE_DEFAULT,
                    *PICTURE_SIZE_RANGE, whole=True)
     rate = _number(parts, "PICTURE_RATE", PICTURE_RATE_DEFAULT,
@@ -197,6 +202,78 @@ def read_trigger_contract(source: Any, filename: str = "script.py"
         problems=tuple(problems), source=source_name, has_watch=has_watch,
         has_look=has_look, has_check=has_check, picture_size=int(size),
         picture_rate=float(rate))
+
+
+#: Camera libraries a trigger script must not use (Typhon owns the camera):
+#: import names, and the pip names that bring them.
+CAMERA_MODULES = ("pypylon", "pylon", "harvesters", "genicam", "metavision",
+                  "PySpin", "vmbpy", "vimba", "pymba", "ids_peak", "pyueye",
+                  "neoapi", "arena_api", "gxipy", "tisgrabber", "pyrealsense2",
+                  "picamera", "picamera2", "pycromanager", "egrabber")
+#: Calls that open a camera through a library that is otherwise allowed.
+CAMERA_CALLS = ("VideoCapture",)
+
+
+def _camera_name(module: str) -> str:
+    top = (module or "").split(".")[0]
+    return next((c for c in CAMERA_MODULES
+                 if top == c or (c == "metavision" and
+                                 top.startswith("metavision"))), "")
+
+
+def camera_problems(tree: Optional[ast.AST], needs: Iterable[str] = ()
+                    ) -> List[str]:
+    """Why the script drives a camera itself (rule 8: Typhon owns the
+    camera): its imports and NEEDS of camera libraries, and cv2.VideoCapture.
+    [] when it does not."""
+    found: List[str] = []
+    for need in needs:
+        name = _camera_name(str(need).split("|")[0].strip().replace("-", "_"))
+        if name and name not in found:
+            found.append(name)
+    calls: List[str] = []
+    if tree is not None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                names = []
+                if isinstance(node, ast.Attribute) and \
+                        node.attr in CAMERA_CALLS and node.attr not in calls:
+                    calls.append(node.attr)
+            for module in names:
+                name = _camera_name(module)
+                if name and name not in found:
+                    found.append(name)
+    if not found and not calls:
+        return []
+    what = ", ".join(found + [f"{c}()" for c in calls])
+    return [f"it drives the camera itself ({what}), but Typhon owns the "
+            f"camera: remove every camera call, its import and its NEEDS "
+            f"entry, and call fire(\"a short note\") where the original "
+            f"triggered or grabbed a picture (ExecuteSoftwareTrigger, "
+            f"RetrieveResult, read()). Use look(picture, settings) if it "
+            f"decided from the pictures"]
+
+
+def _never_fires(fn: Optional[ast.AST]) -> bool:
+    """A def whose body is only a docstring, pass, and returns of None or
+    False (with no value): a look() that can never fire."""
+    if fn is None:
+        return False
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Pass):
+            continue
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
+            continue
+        if isinstance(stmt, ast.Return) and (
+                stmt.value is None or (isinstance(stmt.value, ast.Constant)
+                                       and stmt.value.value in (None, False))):
+            continue
+        return False
+    return True
 
 
 def read_trigger_contract_file(path: Any) -> TriggerContract:
@@ -434,6 +511,11 @@ class Runner:
                 cwd=str(self.work),
                 env=child_proc.child_env({"PYTHONIOENCODING": "utf-8"}),
                 timeout=self.timeout_s, retries=0,
+                # A trigger source starts at once: no wait for memory
+                # headroom (up to 60 s by default), which on a PC busy
+                # saving pictures would drop a run's first minute of
+                # triggers. The child is a small Python.
+                commit_wait=0.0,
                 should_stop=self._kill_now, on_line=self._feed,
                 max_output=256 * 1024)
             for line in (done.stderr or "").strip().splitlines()[-40:]:

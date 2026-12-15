@@ -464,3 +464,86 @@ def test_the_window_makes_a_trigger_plugin(qapp, tmp_path):
     assert not window.make_btn.isEnabled(), \
         "a watch() script is no post-processing script"
     window.deleteLater()
+
+
+# -- found by the first real-model run (Granite 4.2 8B, 15 December 2026) --
+#: What a weak model made of a Basler timer script: it kept driving the
+#: camera, listed pypylon in NEEDS and added a look() that never fires.
+STILL_DRIVES_CAMERA = TRIGGER_AFTER.replace(
+    "import os\n", "import os\nfrom pypylon import pylon\n").replace(
+    'SOURCE = "Go flag"', 'NEEDS = ["pypylon"]\nSOURCE = "Go flag"') + '''
+
+def look(picture, settings, report=print):
+    return None
+'''
+
+
+def test_a_script_that_still_drives_the_camera_goes_back_to_the_model():
+    model = FakeModel(fenced(STILL_DRIVES_CAMERA), fenced(TRIGGER_AFTER))
+    ran = []
+    result = pm.convert(TRIGGER_BEFORE, model, kind=pm.TRIGGER,
+                        tester=lambda code, c: ran.append(code) or "")
+    assert result.ok and result.rounds == 2, result.problem
+    assert ran == [TRIGGER_AFTER], "the camera script was never run"
+    told = model.sent[1][-1]["content"]
+    assert "drives the camera itself (pypylon)" in told
+    assert "look() never fires" in told
+
+
+def test_missing_packages_stop_the_rounds_and_say_what_to_install():
+    needs_pkg = TRIGGER_AFTER.replace(
+        'SOURCE = "Go flag"',
+        'NEEDS = ["surely_not_a_package_xyz"]\nSOURCE = "Go flag"')
+    model = FakeModel(fenced(needs_pkg), fenced(TRIGGER_AFTER))
+    result = pm.convert(TRIGGER_BEFORE, model, kind=pm.TRIGGER,
+                        tester=lambda code, c: pm.try_trigger(
+                            code, c, seconds=0.3)[0])
+    assert result.rounds == 1, "a model round cannot install a package"
+    assert result.untested and not result.ok
+    assert result.problem.startswith(pm.NOT_TESTED)
+    assert "pip install surely_not_a_package_xyz" in result.problem
+    assert result.script == needs_pkg and result.contract.ok
+
+
+def test_try_script_says_missing_packages_too():
+    needs_pkg = AFTER.replace("NEEDS = []",
+                              'NEEDS = ["surely_not_a_package_xyz"]')
+    contract = pm.read(needs_pkg, kind=pm.POSTPROCESS)
+    assert contract.ok, contract.problems
+    problem, _said = pm.try_script(needs_pkg, contract)
+    assert problem.startswith(pm.NOT_TESTED)
+
+
+def test_the_window_says_when_the_check_did_not_run_the_script(qapp,
+                                                                tmp_path):
+    script = tmp_path / "go.py"
+    script.write_text(TRIGGER_AFTER)
+    window, _opened, _checks = maker(tmp_path, FakeModel(), str(script))
+    window.actions.check = lambda folder: pm.CheckResult(
+        True, "  PASS  its contract\n  SKIP  its script in a child process "
+        "— pypylon not installed\nOK: 0 failed, 1 passed, 1 skipped")
+    window.after.setPlainText(TRIGGER_AFTER)
+    window.name_edit.setText("Go flag")
+    window.make()
+    window.wait()
+    said = window.status.text()
+    assert "passed the check, but some of it was not run here" in said
+    assert "pypylon not installed" in said
+    window.deleteLater()
+
+
+def test_the_window_says_not_run_when_packages_are_missing(qapp, tmp_path):
+    needs_pkg = TRIGGER_AFTER.replace(
+        'SOURCE = "Go flag"',
+        'NEEDS = ["surely_not_a_package_xyz"]\nSOURCE = "Go flag"')
+    script = tmp_path / "go.py"
+    script.write_text(TRIGGER_BEFORE)
+    window, _opened, _checks = maker(tmp_path, FakeModel(fenced(needs_pkg)),
+                                     str(script))
+    window.convert()
+    window.wait()
+    said = window.status.text()
+    assert said.startswith("Converted in 1 round(s), but not run:"), said
+    assert "surely_not_a_package_xyz not installed" in said
+    assert window.after.toPlainText() == needs_pkg
+    window.deleteLater()

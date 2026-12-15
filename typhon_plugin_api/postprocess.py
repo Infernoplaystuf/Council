@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import hashlib
 import json
 import math
@@ -77,7 +78,8 @@ import zlib
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
+from typing import (Any, Callable, Deque, Dict, Iterable, List, Mapping,
+                    Optional, Tuple)
 
 from . import postprocess_child as child
 
@@ -379,7 +381,117 @@ def read_parts(source: Any, filename: str = "script.py") -> Parts:
         needs = _texts(names.get("NEEDS"), "NEEDS")
     except ContractError as exc:
         problems.append(str(exc))
+    problems.extend(undefined_names(tree))
+    problems.extend(unlisted_imports(tree, needs))
     return Parts(tree, name, description, names, fields, needs, problems)
+
+
+#: pip names of packages whose import name differs (unlisted_imports).
+PIP_NAMES = {"cv2": "opencv-python", "PIL": "pillow", "serial": "pyserial",
+             "sklearn": "scikit-learn", "skimage": "scikit-image",
+             "yaml": "pyyaml", "usb": "pyusb", "RPi": "RPi.GPIO",
+             "dateutil": "python-dateutil", "bs4": "beautifulsoup4",
+             "pyfirmata": "pyFirmata", "win32api": "pywin32",
+             "win32com": "pywin32", "Crypto": "pycryptodome"}
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", str(name).strip().lower())
+
+
+def _optional(node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> bool:
+    """An import inside try: ... except ImportError (or Exception)."""
+    while node in parents:
+        node = parents[node]
+        if isinstance(node, ast.Try) and any(
+                h.type is None or any(isinstance(n, ast.Name) and n.id in (
+                    "ImportError", "ModuleNotFoundError", "Exception")
+                    for n in ast.walk(h.type)) for h in node.handlers):
+            return True
+    return False
+
+
+def unlisted_imports(tree: Optional[ast.AST], needs: Iterable[str]
+                     ) -> List[str]:
+    """A problem for each package the script imports that NEEDS does not
+    list (Typhon checks and installs from NEEDS, so one left out fails only
+    when it runs). The standard library and imports guarded by
+    except ImportError are fine."""
+    if tree is None:
+        return []
+    listed = set()
+    for need in needs:
+        for alt in str(need).split("|"):
+            alt = re.split(r"[<>=!~\[; ]", alt.strip(), maxsplit=1)[0]
+            listed.add(_norm(alt))
+    parents = {child: node for node in ast.walk(tree)
+               for child in ast.iter_child_nodes(node)}
+    stdlib = set(getattr(sys, "stdlib_module_names", ())) | {"__future__"}
+    out: List[str] = []
+    seen = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            mods = [node.module or ""]
+        else:
+            continue
+        for mod in mods:
+            top = mod.split(".")[0]
+            if not top or top in stdlib or top in seen:
+                continue
+            pip = PIP_NAMES.get(top, top)
+            ok = {_norm(top), _norm(pip)}
+            if top == "cv2":
+                ok |= {_norm(n) for n in listed if n.startswith("opencv")}
+            if ok & listed or _optional(node, parents):
+                continue
+            seen.add(top)
+            out.append(f"it imports {top} but NEEDS does not list "
+                       f"{pip!r}: add it to NEEDS")
+    return out
+
+
+def undefined_names(tree: Optional[ast.AST]) -> List[str]:
+    """Names the script uses but never imports, defines or assigns
+    anywhere (a forgotten `import cv2` fails only on the branch that uses
+    it, which a test may not reach). Deliberately loose: a name bound
+    anywhere in the file counts as defined everywhere."""
+    if tree is None or any(isinstance(n, ast.ImportFrom) and any(
+            a.name == "*" for a in n.names) for n in ast.walk(tree)):
+        return []
+    bound = set(dir(builtins)) | {"__file__", "__name__", "__doc__",
+                                  "__spec__", "__builtins__", "__loader__",
+                                  "__package__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store,
+                                                                ast.Del)):
+            bound.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                               ast.ClassDef)):
+            bound.add(node.name)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                bound.add((a.asname or a.name).split(".")[0])
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound.update(node.names)
+        elif isinstance(node, ast.MatchAs) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchStar) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            bound.add(node.rest)
+    missing: List[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) \
+                and node.id not in bound and node.id not in missing:
+            missing.append(node.id)
+    return [f"{name} is used but never imported or defined"
+            for name in missing]
 
 
 def read_contract(source: Any, filename: str = "script.py") -> Contract:
@@ -637,7 +749,8 @@ def check_needs(python: str, needs: Tuple[str, ...], fresh: bool = False
 
     done = child_proc.run([python, "-I", "-c", _NEEDS_CODE,
                            json.dumps(list(needs))],
-                          env=child_proc.child_env(), timeout=60, retries=0)
+                          env=child_proc.child_env(), timeout=60, retries=0,
+                          commit_wait=0.0)    # a one-line question: no wait
     try:
         doc = json.loads((done.stdout or "").strip().splitlines()[-1])
         answer = (list(doc.get("missing", [])),
