@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "typhon.layer_defects",
+  "short": "defects",
+  "name": "Layer defects",
+  "version": "0.1.0",
+  "api": "1.0",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:LayerDefectsPlugin",
+  "needs": [],
+  "python": [
+    "numpy",
+    "scipy",
+    "sklearn",
+    "PIL"
+  ],
+  "contributes": [
+    "panel",
+    "datasets",
+    "run_hooks"
+  ],
+  "files": [],
+  "network": "none"
+}

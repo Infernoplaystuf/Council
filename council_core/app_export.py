@@ -309,7 +309,11 @@ def council_modules(project_dir: Path,
             todo.extend(_reexports(path))
             if prefix == "typhon_plugin_api.builtin":
                 todo.extend(("frame_classes",
-                             "council_qt.widgets.classifier_picker"))
+                             "council_qt.widgets.classifier_picker",
+                             # Layer defects runs these as programs (by
+                             # path, never imported; 15 December 2026).
+                             "council_core.layer_defects_worker",
+                             "council_core.layer_defects_napari"))
             if prefix == "council_core.plugin_host":
                 todo.extend(_builtin_plugin_modules(root))
                 # Post-processing plugins (a user's script; 11 December
