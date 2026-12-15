@@ -189,6 +189,16 @@ plugin's `on_run_finished` returns a `layer_signal` block, which shows how
 a camera plugin puts its own facts in the run's end record. The whole
 feature is described in `docs/typhon_evk_layers.md`.
 
+The Basler and simulated plugins attach a **frame tap** in `open()`
+(`typhon_plugins/homography/tap.py`, 14 December 2026). It wraps `read()`
+on the device and hands back the very frame, unchanged and not copied. It
+only remembers the ids of the last pictures read and, when a listener is
+set, gives it each frame. The built-in **Basler homography** feature
+(`typhon_plugins/homography/`, guide `docs/typhon_homography.md`) uses it
+to show a corrected picture while the saved pictures stay the camera's
+own. A camera plugin of yours can call `tap.attach(device)` the same way
+only if it is built in; a plugin from someone else gets none of this.
+
 **Threads and time limits.** `activate`, `deactivate` and `discover` run on
 the UI thread, so keep them quick (`discover` may take a second or two).
 `record_fields` runs at Start, and Typhon stops waiting for it after 2 s.
@@ -560,6 +570,20 @@ The same folder, manifest, review and approval apply to:
   Typhon's settings list does not describe (ExposureMode, for one). That
   is why the PLC's "expose while on" mode asks for it to be set in the
   pylon Viewer.
+  The built-in Basler homography (`typhon_plugins/homography/`, guide
+  `docs/typhon_homography.md`) shows a picture other than the one
+  saved: Typhon's **display-only view stage**
+  (`council_core/live_display.py`: `add_view_stage(stage)`, reached as
+  `typhon_plugin_api.builtin.add_view_stage`). A stage is
+  `stage(image, meta) -> picture or None`, asked for every live frame the
+  main view, a pop-out's Live or a Multicam tile is about to show: a
+  picture returned is shown instead, None leaves the frame as it is, and
+  one that raises is passed over. The frame and everything saved are
+  never touched. Built-in plugins only, and a stage runs on the UI thread,
+  so it must return at once: the homography's is a look-up of a picture
+  its own worker thread made. It also shows a run hook writing outside
+  the run's camera folder (the build: the folder above the camera
+  folders) with names of its own, never over a file.
 
 ### 11.1 Post-processing plugins: a plain Python script
 
@@ -764,6 +788,8 @@ covers `typhon_plugin_api/`, `typhon_plugins/`,
 `council_core/plugin_host.py`, `plugin_loader.py`, `plugin_manifest.py`,
 `plugin_lists.py`, `cameras.py` (`Device`, `Frame`, `CameraInfo`),
 `camera_settings.py` (`Provider`, `Setting`), `camera_capabilities.py`,
+`live_display.py`'s view stages, the frame tap
+(`typhon_plugins/homography/tap.py`),
 `council_qt/widgets/plugin_panels.py`, the fake host, the check command and
 the post-processing kit (`typhon_plugin_api/postprocess*.py`, with its
 example `examples/typhon_plugins/example_postprocess/`, and the Build tab's

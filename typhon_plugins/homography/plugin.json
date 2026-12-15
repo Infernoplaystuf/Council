@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "typhon.homography",
+  "short": "homography",
+  "name": "Basler homography",
+  "version": "0.1.0",
+  "api": "1.0",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:HomographyPlugin",
+  "needs": [],
+  "python": [
+    "numpy",
+    "cv2"
+  ],
+  "contributes": [
+    "panel",
+    "run_hooks"
+  ],
+  "files": [],
+  "network": "none"
+}
