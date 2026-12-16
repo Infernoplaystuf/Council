@@ -68,9 +68,13 @@ class MakerActions:
                  ask_folder: Optional[Callable[[str], str]] = None,
                  confirm: Optional[Callable[[str, str], bool]] = None,
                  plugins_folder: Optional[Callable[[], Path]] = None,
-                 check: Optional[Callable[[Path], Any]] = None) -> None:
+                 check: Optional[Callable[[Path], Any]] = None,
+                 skeptic: Optional[Callable[..., str]] = None) -> None:
         self.vault_dir = Path(str(vault_dir))
         self.chat = chat
+        #: The second model that checks the copy (council_core.
+        #: maker_council); None: no second opinion is offered.
+        self.skeptic = skeptic
         self.open_folder = open_folder or (lambda _p: None)
         self.ask_file = ask_file or self._ask_file
         self.ask_folder = ask_folder or self._ask_folder
@@ -148,6 +152,8 @@ class PluginMaker(QDialog):
         self._shadow: Any = None
         self._anyway = False
         self.differences = ""
+        #: The Skeptic's review of the copy now on the right (maker_council).
+        self.review: Any = None
         col = QVBoxLayout(self)
 
         intro = QLabel(
@@ -238,6 +244,18 @@ class PluginMaker(QDialog):
         self.model_said.setObjectName("pm_model")
         self.model_said.setWordWrap(True)
         col.addWidget(self.model_said)
+
+        self.review_box = QCheckBox(
+            "Second opinion: the Skeptic (another model) checks the copy and "
+            "asks the coder model questions", self)
+        self.review_box.setObjectName("pm_review")
+        self.review_box.setChecked(actions.skeptic is not None)
+        self.review_box.setVisible(actions.skeptic is not None)
+        self.review_box.setToolTip(
+            "Set the Skeptic's model in the Models tab; a different US model "
+            "from the Coder's gives a real second opinion. Its concerns are "
+            "shown and kept in the plugin's REVIEW.md; the test still decides.")
+        col.addWidget(self.review_box)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Plugin name", self))
@@ -432,6 +450,7 @@ class PluginMaker(QDialog):
         self.made = None
         self.checked_ok = False
         self.differences = ""
+        self.review = None
         self.anyway_btn.hide()
         self._show_settings()
         self._enable()
@@ -590,6 +609,30 @@ class PluginMaker(QDialog):
                 target=target)
             if tokens:
                 self.say("".join(tokens))
+            result = box["result"]
+            if self.actions.skeptic is not None and \
+                    self.review_box.isChecked() and source.strip() and \
+                    result.script and not result.untested and \
+                    not self._stop.is_set():
+                from council_core import maker_council
+                if maker_council.same_model():
+                    self.say("The Skeptic answers from the same model as "
+                             "the Coder: set another model for it in the "
+                             "Models tab for a real second opinion.")
+                measured = ("Both run on a pretend camera: the copy fires "
+                            "when the original does." if kind == pm.TRIGGER
+                            and box.get("shadow") is not None and result.ok
+                            else "")
+                review = maker_council.review(
+                    source, result.script, kind, self.actions.chat,
+                    self.actions.skeptic, tester=tester,
+                    problem=result.problem, measured=measured, say=self.say,
+                    should_stop=self._stop.is_set)
+                box["review"] = review
+                if review.changed:
+                    result.script, result.contract = (review.script,
+                                                      review.contract)
+                    result.problem = review.problem
 
         def done() -> None:
             result = box.get("result")
@@ -602,6 +645,7 @@ class PluginMaker(QDialog):
                     [k for _w, k in KIND_CHOICES].index(kind))
             if result.script:
                 self.after.setPlainText(result.script)
+                self.review = box.get("review")
                 if isinstance(result.problem, pm.Mismatch):
                     self.differences = str(result.problem)
                 if result.contract is not None and result.contract.ok and \
@@ -609,12 +653,21 @@ class PluginMaker(QDialog):
                     self.name_edit.setText(result.contract.name)
             for note in result.notes:
                 self.say(f"Model: {note}")
+            review = box.get("review")
+            opinion = ""
+            if review is not None:
+                opinion = (" The Skeptic agreed." if review.agreed else
+                           f" The Skeptic still has {len(review.open)} "
+                           f"concern(s): read them in the log."
+                           if review.open else
+                           f" No second opinion: {review.note}"
+                           if review.note else "")
             if result.ok:
                 how = (f"in {result.rounds} round(s)" if result.used_model
                        else "with no model")
                 self.status.setText(
-                    f"Converted {how} and it ran. Check the two sides and "
-                    f"the settings found, then Make plugin.")
+                    f"Converted {how} and it ran.{opinion} Check the two "
+                    f"sides and the settings found, then Make plugin.")
             elif result.untested:
                 how = (f"in {result.rounds} round(s)" if result.used_model
                        else "with no model")
@@ -736,6 +789,9 @@ class PluginMaker(QDialog):
         self.checked_ok = False
         if self._anyway and self.differences:
             pm.write_made_anyway(folder, self.differences)
+        if self.review is not None:
+            pm.write_text_atomic(folder / "REVIEW.md",
+                                 self.review.markdown())
         self.say(f"Made {folder}")
         self.status.setText(f"Made {folder.name}. Checking it as Typhon "
                             f"would (a minute or so)…")

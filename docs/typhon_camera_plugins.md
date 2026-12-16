@@ -950,9 +950,30 @@ it and writes the differences into `MADE_ANYWAY.txt` in the plugin folder.
 Scripts using a library with no stand-in yet (DAQ, GPIO, Modbus, sockets)
 are tested as before and the window says they were not compared. The
 coder model's size is shown; under 14B a warning says to expect more
-rounds. `python tools/maker_bench.py --model ollama:<name>` runs the 8
-scripts in `tests/maker_bench/` through the maker and writes a pass-rate
-report (`report.md`), to compare coder models.
+rounds.
+
+**A second opinion** (both kinds, 11.1 too). With **Second opinion**
+ticked, the Council's Skeptic (its own model in the Models tab: a
+different US model from the Coder's gives a real second opinion; the
+window says when it is the same) reads the original and the copy and
+answers in `PROBLEM:` / `QUESTION:` lines, or `AGREE`. When the test still
+found a difference, it is told what and asked which line causes it. The
+Coder answers each question, and for each problem fixes the copy or says
+why it is not one; a fix is tested again and kept only when it passes (or,
+for a failing copy, fails less). Up to 2 exchanges
+(`council_core/maker_council.py`). The test still decides: the Skeptic's
+concerns never block Make, but they are shown, and Make plugin writes the
+whole discussion into the plugin as `REVIEW.md`.
+
+**The benchmark.** `python tools/maker_bench.py --model ollama:<name>
+[--reviewer ollama:<name>]` runs the scripts in `tests/maker_bench/`
+through the maker and writes a pass-rate report (`report.md`), to compare
+models: 8 trigger scripts on the shadow camera, and 3 post-processing
+scripts (`pp_*`), which run with the copy on the same simulated
+recording, the CSV rows and pictures each writes compared
+(`council_core/postprocess_compare.py`; the original run unchanged but for
+its bench.json command line or paths, with windows made harmless).
+`--reviewer` adds the Skeptic and reports what it changed.
 
 **From a command line** (a Council checkout on `PYTHONPATH`):
 

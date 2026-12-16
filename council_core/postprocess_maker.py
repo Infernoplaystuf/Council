@@ -639,12 +639,14 @@ def settings_found(original: str, contract: pp.Contract) -> List[Tuple[str, str]
 def try_script(script: str, contract: pp.Contract, *,
          recording: Optional[Any] = None, python: str = "",
          timeout_s: float = 300.0,
-         stop: Optional[Any] = None) -> Tuple[str, str]:
+         stop: Optional[Any] = None,
+         keep_output: Optional[Path] = None) -> Tuple[str, str]:
     """Run `script` as Typhon would, in a child process, on `recording`
     (the user's sample) or on a 5-frame simulated recording (INPUT
     "events" needs a recording). ('' or the error, what it printed).
     Nothing is written beside the user's recording: its output goes into
-    a temporary folder."""
+    a temporary folder (copied into `keep_output` when given, for a
+    comparison with the original's)."""
     if recording is None and contract.input == "events":
         return "", "(not run: an events script needs a sample recording)"
     python = python or pp.default_python()
@@ -675,6 +677,8 @@ def try_script(script: str, contract: pp.Contract, *,
         printed = "\n".join(list(job.lines)[-60:])
         made = sorted(p.name for p in out.iterdir()
                       if p.name != pp.RESULT_NAME)
+        if keep_output is not None:
+            shutil.copytree(out, Path(keep_output), dirs_exist_ok=True)
         if job.ok:
             return "", (printed + f"\nWrote: {', '.join(made) or 'nothing'}"
                         f"\nReturned: {json.dumps(job.result)}").strip()
@@ -893,7 +897,13 @@ def write_made_anyway(folder: Path, differences: str) -> Path:
     text = ("This plugin was made with Make anyway: on the shadow camera "
             "(council_core.trigger_shadow) it did not do what the original "
             f"script does.\n\n{differences.strip()}\n")
-    tmp = path.with_suffix(".tmp")
+    return write_text_atomic(path, text)
+
+
+def write_text_atomic(path: Path, text: str) -> Path:
+    """`text` into `path`, through a temporary file beside it."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
     return path

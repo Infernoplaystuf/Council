@@ -1,0 +1,1 @@
+{"kind": "postprocess", "argv": ["--folder", "{recording}", "--out", "{output}"]}

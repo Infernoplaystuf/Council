@@ -357,7 +357,7 @@ def test_the_bench_passes_a_right_reply_and_keeps_every_reply(tmp_path):
     assert row["verdict"] == "passed", row
     assert (tmp_path / "serial_go.py").is_file()
     kept = (tmp_path / "serial_go_replies.md").read_text(encoding="utf-8")
-    assert kept.startswith("## Round 1") and "def watch" in kept
+    assert kept.startswith("## Coder 1") and "def watch" in kept
     md = maker_bench.report([row], "test")
     assert "Passed 1 of 1" in md and "1 of 1." in md
     assert row["timeline"] == "right"
