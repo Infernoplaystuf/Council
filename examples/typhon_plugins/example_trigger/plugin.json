@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "example.newfile",
+  "short": "newfile",
+  "name": "New file trigger (example)",
+  "version": "1.0.0",
+  "api": "1.2",
+  "kind": "source",
+  "scope": "rig",
+  "entry": "plugin:Plugin",
+  "author": "The Council examples",
+  "description": "A trigger-source plugin made from a plain Python script: one trigger each time a new file lands in a folder (another program's output, a test rig's log). The worked example of docs/typhon_camera_plugins.md section 11.2.",
+  "licence": "MIT",
+  "contributes": [
+    "panel",
+    "run_hooks"
+  ],
+  "files": [
+    "_newfile_fires.csv"
+  ],
+  "network": "none"
+}

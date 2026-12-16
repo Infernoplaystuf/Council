@@ -249,7 +249,13 @@ def _reexports(path: Path) -> Set[str]:
 #: (typhon_plugin_api.postprocess; docs/typhon_camera_plugins.md 11.1).
 POSTPROCESS_KIT = ("typhon_plugin_api.postprocess",
                    "typhon_plugin_api.postprocess_panel",
-                   "typhon_plugin_api.postprocess_child")
+                   "typhon_plugin_api.postprocess_child",
+                   # the trigger-script kit (15 December 2026; section
+                   # 11.2), which a drop-in trigger plugin imports
+                   "typhon_plugin_api.trigger_script",
+                   "typhon_plugin_api.trigger_panel",
+                   "typhon_plugin_api.trigger_child",
+                   "typhon_plugins.homography.tap")
 
 
 def _builtin_plugin_modules(root: Path) -> Set[str]:
@@ -907,11 +913,21 @@ class DropIn:
     internet: bool
     postprocess: bool
     needs: List[str] = field(default_factory=list)
+    trigger: bool = False
 
     @property
     def label(self) -> str:
-        kind = "post-processing" if self.postprocess else "your plugin"
+        kind = ("trigger script" if self.trigger else "post-processing"
+                if self.postprocess else "your plugin")
         return f"{self.name} ({kind})"
+
+
+def _is_trigger(folder: Path) -> bool:
+    try:
+        text = (folder / "plugin.py").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return "TriggerScriptPlugin" in text and "trigger_script" in text
 
 
 def _is_postprocess(folder: Path) -> bool:
@@ -919,7 +935,8 @@ def _is_postprocess(folder: Path) -> bool:
         text = (folder / "plugin.py").read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return False
-    return "ScriptPlugin" in text and "postprocess" in text
+    return "ScriptPlugin" in text and "postprocess" in text and \
+        "TriggerScriptPlugin" not in text
 
 
 def dropin_plugins(project_dir: Path) -> List[DropIn]:
@@ -961,17 +978,23 @@ def dropin_plugins(project_dir: Path) -> List[DropIn]:
             continue
         seen.add(m.id)
         post = _is_postprocess(entry)
+        trigger = _is_trigger(entry)
         needs: List[str] = []
-        if post:
+        if post or trigger:
             try:
-                from typhon_plugin_api import postprocess as pp
-                contract = pp.read_contract_file(entry / "script.py")
+                if trigger:
+                    from typhon_plugin_api import trigger_script as ts
+                    contract = ts.read_trigger_contract_file(
+                        entry / "script.py")
+                else:
+                    from typhon_plugin_api import postprocess as pp
+                    contract = pp.read_contract_file(entry / "script.py")
                 needs = [str(n) for n in contract.needs]
             except Exception:                             # noqa: BLE001
                 needs = []
         out.append(DropIn(id=m.id, name=m.name or m.id, folder=entry,
                           version=str(m.version), internet=given.internet,
-                          postprocess=post, needs=needs))
+                          postprocess=post, needs=needs, trigger=trigger))
     return out
 
 
@@ -1121,8 +1144,8 @@ def export_app(project_dir: Path, dest_parent: Path, *,
         if plugins:
             carried = _copy_dropins(src, data / "plugin_home", plugins)
         if any(d.needs for d in carried):
-            lines = ["", "# Post-processing plugins — each runs in the "
-                         "Python chosen in its window:"]
+            lines = ["", "# Post-processing plugins and trigger scripts — "
+                         "each runs in the Python chosen in its window:"]
             for drop in carried:
                 for need in drop.needs:
                     lines.append(f"# {need.split('|')[0]}    — {drop.name}")

@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import builtins
 import hashlib
 import json
 import math
@@ -77,7 +78,8 @@ import zlib
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
+from typing import (Any, Callable, Deque, Dict, Iterable, List, Mapping,
+                    Optional, Tuple)
 
 from . import postprocess_child as child
 
@@ -275,18 +277,56 @@ def _texts(node: Optional[ast.AST], what: str) -> Tuple[str, ...]:
     return tuple(out)
 
 
-def read_contract(source: Any, filename: str = "script.py") -> Contract:
-    """The contract of a script, from its text (bytes or str); never
-    imports it. Problems are listed, not raised."""
+@dataclass
+class Parts:
+    """What every script kit reads the same way (read_parts): the parsed
+    tree (None when it is not Python), its name and description, its
+    top-level assignments, its settings and NEEDS, and the problems."""
+    tree: Optional[ast.Module]
+    name: str
+    description: str = ""
+    names: Dict[str, ast.AST] = field(default_factory=dict)
+    fields: List[Field] = field(default_factory=list)
+    needs: Tuple[str, ...] = ()
+    problems: List[str] = field(default_factory=list)
+
+    def function(self, name: str) -> Optional[ast.AST]:
+        """The top-level def `name`, or None."""
+        if self.tree is None:
+            return None
+        return next((n for n in self.tree.body if isinstance(
+            n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name),
+            None)
+
+    def takes(self, name: str, count: int, words: str) -> Optional[bool]:
+        """None when there is no def `name`; else True, or False with the
+        problem added: it must be a plain def taking `count` positional
+        arguments or more (`words` says which)."""
+        fn = self.function(name)
+        if fn is None:
+            return None
+        if isinstance(fn, ast.AsyncFunctionDef):
+            self.problems.append(f"{name} is a plain def, not async def")
+            return False
+        a = fn.args
+        if len(a.posonlyargs) + len(a.args) < count and a.vararg is None:
+            self.problems.append(f"{name} takes {words}")
+            return False
+        return True
+
+
+def read_parts(source: Any, filename: str = "script.py") -> Parts:
+    """The parts every kind of script shares, from its text (bytes or str);
+    never imports it."""
     if isinstance(source, bytes):
         source = source.decode("utf-8-sig", errors="replace")
     stem = Path(filename).stem.replace("_", " ").strip() or "script"
     try:
         tree = ast.parse(source, filename=filename)
     except SyntaxError as exc:
-        return Contract(stem.capitalize(), problems=(
+        return Parts(None, stem.capitalize(), problems=[
             f"line {exc.lineno}: the script is not valid Python "
-            f"({exc.msg})",))
+            f"({exc.msg})"])
     problems: List[str] = []
     doc = ast.get_docstring(tree) or ""
     lines = doc.strip().splitlines()
@@ -341,6 +381,163 @@ def read_contract(source: Any, filename: str = "script.py") -> Contract:
         needs = _texts(names.get("NEEDS"), "NEEDS")
     except ContractError as exc:
         problems.append(str(exc))
+    problems.extend(undefined_names(tree))
+    problems.extend(unlisted_imports(tree, needs))
+    return Parts(tree, name, description, names, fields, needs, problems)
+
+
+#: pip names of packages whose import name differs (unlisted_imports).
+PIP_NAMES = {"cv2": "opencv-python", "PIL": "pillow", "serial": "pyserial",
+             "sklearn": "scikit-learn", "skimage": "scikit-image",
+             "yaml": "pyyaml", "usb": "pyusb", "RPi": "RPi.GPIO",
+             "dateutil": "python-dateutil", "bs4": "beautifulsoup4",
+             "pyfirmata": "pyFirmata", "win32api": "pywin32",
+             "win32com": "pywin32", "Crypto": "pycryptodome"}
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", str(name).strip().lower())
+
+
+def _optional(node: ast.AST, parents: Dict[ast.AST, ast.AST]) -> bool:
+    """An import inside try: ... except ImportError (or Exception)."""
+    while node in parents:
+        node = parents[node]
+        if isinstance(node, ast.Try) and any(
+                h.type is None or any(isinstance(n, ast.Name) and n.id in (
+                    "ImportError", "ModuleNotFoundError", "Exception")
+                    for n in ast.walk(h.type)) for h in node.handlers):
+            return True
+    return False
+
+
+def unlisted_imports(tree: Optional[ast.AST], needs: Iterable[str]
+                     ) -> List[str]:
+    """A problem for each package the script imports that NEEDS does not
+    list (Typhon checks and installs from NEEDS, so one left out fails only
+    when it runs). The standard library and imports guarded by
+    except ImportError are fine."""
+    if tree is None:
+        return []
+    listed = set()
+    for need in needs:
+        for alt in str(need).split("|"):
+            alt = re.split(r"[<>=!~\[; ]", alt.strip(), maxsplit=1)[0]
+            listed.add(_norm(alt))
+    parents = {child: node for node in ast.walk(tree)
+               for child in ast.iter_child_nodes(node)}
+    stdlib = set(getattr(sys, "stdlib_module_names", ())) | {"__future__"}
+    out: List[str] = []
+    seen = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            mods = [node.module or ""]
+        else:
+            continue
+        for mod in mods:
+            top = mod.split(".")[0]
+            if not top or top in stdlib or top in seen:
+                continue
+            pip = PIP_NAMES.get(top, top)
+            ok = {_norm(top), _norm(pip)}
+            if top == "cv2":
+                ok |= {_norm(n) for n in listed if n.startswith("opencv")}
+            if ok & listed or _optional(node, parents):
+                continue
+            seen.add(top)
+            out.append(f"it imports {top} but NEEDS does not list "
+                       f"{pip!r}: add it to NEEDS")
+    return out
+
+
+def _main_blocks(tree: ast.Module) -> List[ast.If]:
+    """The top-level  if __name__ == "__main__":  blocks."""
+    out = []
+    for node in tree.body:
+        test = getattr(node, "test", None)
+        if isinstance(node, ast.If) and isinstance(test, ast.Compare) and \
+                isinstance(test.left, ast.Name) and \
+                test.left.id == "__name__" and any(
+                    isinstance(c, ast.Constant) and c.value == "__main__"
+                    for c in test.comparators):
+            out.append(node)
+    return out
+
+
+def _bound(nodes: Iterable[ast.AST]) -> set:
+    """Every name bound anywhere under `nodes`."""
+    bound = set()
+    for top in nodes:
+        for node in ast.walk(top):
+            if isinstance(node, ast.Name) and isinstance(
+                    node.ctx, (ast.Store, ast.Del)):
+                bound.add(node.id)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                   ast.ClassDef)):
+                bound.add(node.name)
+            elif isinstance(node, ast.arg):
+                bound.add(node.arg)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                for a in node.names:
+                    bound.add((a.asname or a.name).split(".")[0])
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                bound.add(node.name)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                bound.update(node.names)
+            elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+                bound.add(node.name)
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                bound.add(node.rest)
+    return bound
+
+
+def undefined_names(tree: Optional[ast.AST]) -> List[str]:
+    """Names the script uses but never imports, defines or assigns (a
+    forgotten `import cv2` fails only on the branch that uses it, which a
+    test may not reach). Deliberately loose: a name bound anywhere in the
+    file counts as defined everywhere, except that what only the
+    if __name__ == "__main__": block binds does not count for the rest
+    (Typhon never runs that block)."""
+    if not isinstance(tree, ast.Module) or any(
+            isinstance(n, ast.ImportFrom) and any(a.name == "*"
+                                                  for a in n.names)
+            for n in ast.walk(tree)):
+        return []
+    mains = _main_blocks(tree)
+    rest = [n for n in tree.body if n not in mains]
+    known = set(dir(builtins)) | {"__file__", "__name__", "__doc__",
+                                  "__spec__", "__builtins__", "__loader__",
+                                  "__package__"}
+    bound = known | _bound(rest)
+    in_main = bound | _bound(mains)
+    missing: List[str] = []
+    only_main: List[str] = []
+    for part, names in ((rest, bound), (mains, in_main)):
+        for top in part:
+            for node in ast.walk(top):
+                if isinstance(node, ast.Name) and isinstance(
+                        node.ctx, ast.Load) and node.id not in names:
+                    if node.id in in_main and node.id not in only_main:
+                        only_main.append(node.id)
+                    elif node.id not in in_main and node.id not in missing:
+                        missing.append(node.id)
+    return ([f"{name} is used but never imported or defined"
+             for name in missing] +
+            [f"{name} is only imported or defined in the "
+             f"if __name__ == \"__main__\": block, which Typhon never "
+             f"runs: import or define it at the top" for name in only_main])
+
+
+def read_contract(source: Any, filename: str = "script.py") -> Contract:
+    """The contract of a script, from its text (bytes or str); never
+    imports it. Problems are listed, not raised."""
+    parts = read_parts(source, filename)
+    if parts.tree is None:
+        return Contract(parts.name, problems=tuple(parts.problems))
+    name, description, names = parts.name, parts.description, parts.names
+    fields, needs, problems = parts.fields, parts.needs, parts.problems
     kind = "any"
     if "INPUT" in names:
         ok, value = _const(names["INPUT"])
@@ -348,21 +545,12 @@ def read_contract(source: Any, filename: str = "script.py") -> Contract:
             kind = str(value)
         else:
             problems.append(f"INPUT is one of {', '.join(INPUTS)}")
-    process = next((n for n in tree.body if isinstance(
-        n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "process"),
-        None)
-    has_process = process is not None
-    if process is None:
+    has_process = parts.takes("process", 3, "(recording, output, "
+                              "settings), and report as a fourth if it "
+                              "wants it") is not None
+    if not has_process:
         problems.append("the script has no process(recording, output, "
                         "settings) function at its top level")
-    elif isinstance(process, ast.AsyncFunctionDef):
-        problems.append("process is a plain def, not async def")
-    else:
-        a = process.args
-        count = len(a.posonlyargs) + len(a.args)
-        if count < 3 and a.vararg is None:
-            problems.append("process takes (recording, output, settings), "
-                            "and report as a fourth if it wants it")
     return Contract(name=name, description=description, fields=tuple(fields),
                     needs=needs, input=kind, has_process=has_process,
                     problems=tuple(problems))
@@ -597,7 +785,8 @@ def check_needs(python: str, needs: Tuple[str, ...], fresh: bool = False
 
     done = child_proc.run([python, "-I", "-c", _NEEDS_CODE,
                            json.dumps(list(needs))],
-                          env=child_proc.child_env(), timeout=60, retries=0)
+                          env=child_proc.child_env(), timeout=60, retries=0,
+                          commit_wait=0.0)    # a one-line question: no wait
     try:
         doc = json.loads((done.stdout or "").strip().splitlines()[-1])
         answer = (list(doc.get("missing", [])),

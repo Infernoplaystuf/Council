@@ -146,7 +146,8 @@ def test_typhon_plugins_exports_and_starts(tmp_path, monkeypatch):
     assert (lib / "typhon_plugins/send_trigger/panel.py").is_file()
     # The post-processing kit a drop-in plugin made from a script imports.
     for kit in ("postprocess.py", "postprocess_panel.py",
-                "postprocess_child.py"):
+                "postprocess_child.py", "trigger_script.py",
+                "trigger_panel.py", "trigger_child.py"):
         assert (lib / "typhon_plugin_api" / kit).is_file(), kit
     checked = ae.check(result.folder)
     assert checked.ok, checked.output[-2000:]
@@ -219,6 +220,39 @@ def test_an_approved_postprocess_plugin_travels_when_ticked(tmp_path,
     assert record["dropin_plugins"] == ["example.brightness"]
     # The plugin home here is untouched.
     assert set(pl.read_approvals(home)) == {"example.brightness"}
+
+
+def test_an_approved_trigger_script_plugin_travels_when_ticked(
+        tmp_path, monkeypatch):
+    """A trigger-script plugin (15 December 2026, section 11.2) is offered
+    the same way, named as one."""
+    import shutil
+    from council_core import plugin_lists as pl
+    from council_core import plugin_loader
+    home = tmp_path / "plugin_home"
+    plugins = pl.plugins_folder(home)
+    plugins.mkdir(parents=True)
+    example = ROOT / "examples" / "typhon_plugins" / "example_trigger"
+    shutil.copytree(example, plugins / "newfile",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    held = plugin_loader.read_folder(plugins / "newfile", "example.newfile")
+    pl.approve(home, "example.newfile", "1.0.0", held.hashes())
+    monkeypatch.setenv("TYPHON_PLUGIN_HOME", str(home))
+    project = Path(rex.build("typhon_plugins", project="tp_ts",
+                             vault_dir=tmp_path / "vault", target="qt"))
+    drops = ae.dropin_plugins(project)
+    assert [d.id for d in drops] == ["example.newfile"]
+    assert drops[0].trigger and not drops[0].postprocess
+    choices = {pid: name for pid, name, _on in ae.plugin_choices(project)}
+    assert "(trigger script)" in choices["example.newfile"]
+    result = ae.export_app(project, tmp_path / "out",
+                           plugins={"example.newfile": True})
+    there = result.folder / "data" / "plugin_home"
+    assert (pl.plugins_folder(there) / "newfile" / "script.py").is_file()
+    assert "example.newfile" in pl.read_approvals(there)
+    lib = result.folder / ae.LIB_DIR
+    assert (lib / "typhon_plugin_api" / "trigger_script.py").is_file()
+    assert (lib / "typhon_plugins" / "homography" / "tap.py").is_file()
 
 
 def test_refusals_write_nothing(typhon, tmp_path):

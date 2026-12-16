@@ -6,8 +6,8 @@ plugins that ship with Typhon. You can add support for any other camera by
 writing a plugin for it: one folder holding a small `plugin.json` and some
 Python. You don't need to change any of Typhon's own code.
 
-This guide covers plugin API **1.1** (1.0 plus the post-processing kit of
-section 11.1). It walks through a complete working
+This guide covers plugin API **1.2** (1.0 plus the post-processing kit of
+section 11.1 and the trigger-script kit of section 11.2). It walks through a complete working
 example, a plugin for any USB webcam that OpenCV can open:
 [`examples/typhon_plugins/example_webcam/`](../examples/typhon_plugins/example_webcam/).
 
@@ -768,6 +768,194 @@ into the export's own plugin home, approved and switched on there, and its
 installed into the Python its window uses). Left unticked, copy its folder
 into the plugins folder on that PC by hand and approve it there.
 
+### 11.2 Trigger scripts: a plain Python script that decides when to take a picture
+
+A trigger (anything that says "take a picture now") is added the same way:
+as a plugin made from **one ordinary Python script** that never imports
+Typhon or the Council. The kit, `typhon_plugin_api.trigger_script` (plugin
+API 1.2, `api.has("kit.trigger_script")`), makes it a **trigger-source
+plugin**: its name appears under **Trigger from** in Triggering, and each
+time the script calls `fire()`, Typhon fires the cameras exactly as for
+the PLC trigger or Capture now. In a Triggered: exact run that is the
+camera's software trigger; in a snapshot or record run it is the frames
+Typhon saves. The script never opens the camera: Typhon owns it. The
+contract check enforces that: a script that imports a camera library
+(`pypylon`, `harvesters`, Metavision, `PySpin`, `vmbpy`, `ids_peak` and
+the like), lists one in `NEEDS` or calls `cv2.VideoCapture` does not
+pass, and neither does a `look()` that can only return `None` or `False`
+(it would be sent live pictures for nothing). For trigger and
+post-processing scripts alike, the check also refuses a name the script
+uses but never imports or defines (a forgotten `import cv2` on a branch a
+test never reaches, or one imported only in the `if __name__ == "__main__":`
+block, which Typhon never runs) and a package it imports that `NEEDS` leaves out (the
+standard library, and imports inside `try: ... except ImportError`, are
+fine; `NEEDS` takes pip names, so `cv2` is `opencv-python` and `PIL` is
+`pillow`). The
+worked example is
+[`examples/typhon_plugins/example_trigger/`](../examples/typhon_plugins/example_trigger/)
+(one trigger each time a new file lands in a folder; standard library
+only).
+
+**The script** (`script.py`) has `watch()` for an outside signal,
+`look()` for the live pictures, or both:
+
+```python
+"""Photodiode trigger.                    <- first line: the plugin's name
+
+Fires when the photodiode reading crosses the threshold.
+"""
+NEEDS = ["pyserial"]                      # pip names, as in 11.1
+SOURCE = "Photodiode"                     # optional: its name under Trigger from
+SETTINGS = {"port": "COM3", "baud": 115200, "threshold": 512}
+SETTINGS_HELP = {"threshold": "Reading counted as light on"}
+
+def check(settings):                      # optional, quick (under 1.5 s)
+    return ""                             # "" = ready; words refuse Start
+
+def watch(settings, fire, stopping, report=print):
+    import serial
+    with serial.Serial(settings["port"], settings["baud"], timeout=0.05) as s:
+        while not stopping():             # until Stop, then return within 1 s
+            line = s.readline()
+            if line and int(line) > settings["threshold"]:
+                fire("light on")          # one trigger; returns at once
+```
+
+```python
+"""Bright spark."""
+NEEDS = ["numpy"]
+PICTURE_SIZE = 320                        # longest side handed to look(), px
+PICTURE_RATE = 10                         # pictures a second, at most
+SETTINGS = {"level": 200}
+
+def look(picture, settings, report=print):
+    return picture.max() > settings["level"]   # True or a note fires
+```
+
+The rules:
+
+1. `SETTINGS`, `SETTINGS_HELP`, `NEEDS` and `NAME` follow 11.1's rules
+   (read with `ast`; the script is never imported into Typhon).
+   `SOURCE` may not start like one of Typhon's or a camera's own sources
+   (Line, CC, CxpTrigger, Counter, Timer, Software, PeriodicSignal,
+   Action).
+2. `watch(settings, fire, stopping[, report])` runs from Start to Stop of
+   a run whose Trigger from is its source. Loop `while not stopping():`
+   with short timeouts on every read, and return within **1 s** of Stop:
+   after that the process is ended. `fire(note="")` asks for one trigger.
+   If `watch` returns early, the run goes on without it (Capture now still
+   fires).
+3. `look(picture, settings[, report])` is handed the newest live picture of
+   the **Picture camera** (a Basler or the simulated camera: the frame tap
+   of `typhon_plugins/homography/tap.py`) at most `PICTURE_RATE` times a
+   second, every Nth pixel kept so its longest side is at most
+   `PICTURE_SIZE`. Values are the camera's own (uint8 or uint16, never
+   rescaled), a numpy array when the script's Python has numpy. A camera
+   in a **Triggered: exact** run sends no frame until it is triggered, so
+   watch with a free-running camera: a snapshot or record run, or a second
+   camera that watches. An event camera gives `look()` nothing.
+4. `check(settings)` runs at Start (in its own short process) when a
+   camera's Trigger from is this source: words refuse Start with them.
+   Start also refuses a script that does not follow the contract and
+   `NEEDS` known to be missing.
+5. Neither function may drive the camera (pypylon, Metavision, OpenCV
+   capture...).
+
+**The plugin folder**:
+
+```
+photodiode/
+  plugin.json        kind "source", "api": "1.2",
+                     "contributes": ["panel", "run_hooks"],
+                     "files": ["_<short>_fires.csv"], "network": "none"
+                     ("camera-link": it may reach the local network too)
+  plugin.py          the four lines below
+  script.py          the script
+  tests/test_script.py   (recommended)
+```
+
+```python
+from typhon_plugin_api.trigger_script import TriggerScriptPlugin
+
+class Plugin(TriggerScriptPlugin):
+    SCRIPT = "script.py"
+```
+
+**How it runs.** At Start the script runs in a **child process** under the
+window's **Python to use** (Typhon's own by default, or an environment
+with your DAQ's SDK), at normal priority, because a trigger is about time.
+Each `fire()` is one line on the child's output, read at once by a thread
+of Typhon's. Several cameras of one rig that pick the same source share
+one child, so a serial port is opened once. With `"network": "none"` the
+child refuses connections off this PC; with `"camera-link"` it may reach
+the local network (10.x, 172.16-31.x, 192.168.x, link-local) but never the
+internet. Measured on the simulated camera in the cloud test machine, the
+time from `fire()` to Typhon firing was about **0.2 ms** median (0.5 ms
+worst); expect a little more on Windows, plus however often your script
+polls its sensor. For microsecond timing, wire the signal into the
+camera's Line or the CXP grabber instead.
+
+**Safety.** **Max triggers a second** (50 by default) drops triggers
+closer together than that and counts them, so a fault cannot flood the
+camera. A script that raises or crashes mid-run is said in the status
+line and in the end record, the run goes on from Capture now, and the
+plugin is not switched off. It runs the **approved bytes** of `script.py`.
+
+**What a run records.** Typhon's own `<run>_capture_triggers.csv` counts
+every trigger as for any source. The plugin adds
+`<run>_<short>_fires.csv` beside the first camera's files (each fire:
+number, kept or dropped, the script's time, Typhon's time, the lag in ms,
+its note) and a block in the run's end record: the script's name and
+sha256, the Python, fired, dropped, the cap, how long the script took to
+be ready, the median and worst lag, `pictures_looked` for `look()`, and
+any error.
+
+**In Typhon.** The plugin's toolbar button opens its window: the
+settings, **Max triggers a second**, **Picture camera** (for `look()`;
+"the camera the main window shows" by default), the Python to use with
+**Check packages**, the network it may reach, and **Test (10 s, no
+trigger sent)**: the script runs as in a run, with the Picture camera's
+live pictures (simulated pictures when there are none), and the window
+lists every fire with its lag. The values are kept in the project
+(`set.<key>`, `python`, `max_rate`, `picture_camera`). To use it, set
+**Trigger from** to its name in Triggering.
+
+**From the Council's Build tab.** **Typhon plugin from script…** makes
+these too. Its **Kind** drop-down is **Auto** at first: a script with
+`watch` or `look`, or one that triggers a camera itself or reads a serial
+port, a DAQ, GPIO or Modbus, is taken as a trigger script; anything else
+as post-processing. The coder model (US-made models only) is told to keep
+the sensor code, turn every call that triggers or grabs from the camera
+into `fire()` or `look()`, move ports, thresholds and timings into
+`SETTINGS`, and keep a `__main__` block. The copy is run for 5 s with no
+camera (simulated pictures for `look()`) and must return within 1 s of
+Stop; a script that fired nothing is allowed but said, as the test has no
+real sensor. When packages in `NEEDS` are not installed in the Python
+it tests with, the maker stops there (another model round cannot install
+them) and says **not run** with the `pip install` line; the same goes for
+post-processing scripts. Make plugin then says when the check skipped
+running the script, so a plugin that was never run is not taken for a
+tested one. **New from a description** with Kind **Trigger** writes one
+from scratch. Tick **A trigger script may reach the local network** for
+`"camera-link"`. Make plugin and Install work as in 11.1.
+
+**From a command line** (a Council checkout on `PYTHONPATH`):
+
+```
+python -m typhon_plugin_api.trigger_script contract script.py
+python -m typhon_plugin_api.trigger_script test script.py [--seconds 10]
+        [--set threshold=600] [--python C:\envs\daq\python.exe]
+        [--network none|camera-link]
+```
+
+`python -m typhon_plugin_api.check <folder>` checks a trigger-script
+plugin: the contract and manifest, the script for 3 s in a child process
+with no camera and back within 1 s of Stop, and a Triggered: snapshot run
+on the simulated camera from its source (a Start its `check()` refuses
+with the default settings passes, with the words shown). Exported apps
+carry the kit, and each approved trigger-script plugin is a tick box in
+Export app…, as in 11.1.
+
 The full API reference is `typhon_plugin_api/__init__.py`, and its working
 notes are `docs/typhon_plugin_api_notes.md`.
 
@@ -797,7 +985,7 @@ notes are `docs/typhon_plugin_api_notes.md`.
 | *its id ... holds an underscore* | Use dots and plain letters: `acme.thermal`, not `acme_thermal`. |
 | *another folder ... holds a plugin with the id ...* | Two copies are in the plugins folder; take one out. |
 | *it holds compiled code* | Delete `__pycache__`, `.pyc` and `.dll` files from the folder. |
-| *it was written for plugin API X* | Set `"api"` to the version this Typhon has (`1.1`; `1.0` works too unless the plugin uses the post-processing kit). |
+| *it was written for plugin API X* | Set `"api"` to the version this Typhon has (`1.2`; `1.0` works too unless the plugin uses the post-processing kit, which needs `1.1`, or the trigger-script kit, which needs `1.2`). |
 | *needs Python package ...* | Install it into the Python that Typhon runs under. Typhon never installs anything. |
 | *faulted* | Look in `<project>/plugin_errors.log` for the traceback. The plugin is off until the next start. |
 | *its backend name ... has no dot* | Set `backend` to your id. |
@@ -826,7 +1014,9 @@ change that breaks the example fails the suite.
 Plugin API history: 0.1 to 0.3 were working versions while the built-in
 plugins shaped it (October 2026). **1.0** (9 November 2026) froze the API.
 **1.1** (11 December 2026) added the post-processing kit
-(`typhon_plugin_api.postprocess`, `has("kit.postprocess")`, section 11.1);
-a 1.0 plugin runs unchanged.
+(`typhon_plugin_api.postprocess`, `has("kit.postprocess")`, section 11.1).
+**1.2** (15 December 2026) added the trigger-script kit
+(`typhon_plugin_api.trigger_script`, `has("kit.trigger_script")`, section
+11.2). A 1.0 or 1.1 plugin runs unchanged.
 From 1.0, an addition raises the minor number and a removal or change raises
 the major.

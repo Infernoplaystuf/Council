@@ -22,11 +22,12 @@ time, with Undo turn, the grouped review and Merge.
                    agent makes it on a branch of its own (council_qt.
                    widgets.build_agent); Review and merge brings it here.
     Typhon plugin from script…  a Python script (the open .py file, or
-                   one picked) made into a Typhon post-processing plugin:
+                   one picked) made into a Typhon post-processing plugin,
+                   or a trigger-source plugin from a trigger script:
                    read, converted by the coder model when needed, tested,
                    packaged, checked and installed (council_core.
                    postprocess_maker, council_qt.widgets.postprocess_maker;
-                   docs/typhon_camera_plugins.md 11.1).
+                   docs/typhon_camera_plugins.md 11.1 and 11.2).
     Snapshot to vault   a copy of the open file in the vault (the Librarian),
                    reported in the Council transcript.
     New physics model…  a physics model folder (council_core.physics_project):
@@ -374,9 +375,11 @@ class BuildTab(ViewHelpers, QWidget):
         self.typhon_btn = self._button(row, "Typhon plugin from script…",
                                        self.on_typhon_plugin)
         self.typhon_btn.setToolTip(
-            "Turn a Python script into a Typhon post-processing plugin: its "
-            "settings become a form in Typhon and it runs on recordings "
-            "(the coder model converts it when needed; your script is never "
+            "Turn a Python script into a Typhon plugin: a post-processing "
+            "one that runs on recordings, or a trigger one that decides "
+            "when to take a picture (an outside signal or the live "
+            "pictures). Its settings become a form in Typhon (the coder "
+            "model converts it when needed; your script is never "
             "changed).")
         row.addStretch(1)
         outer.addLayout(row)
