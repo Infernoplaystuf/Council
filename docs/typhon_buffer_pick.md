@@ -7,6 +7,12 @@ serial port, it saves the frames from before and after that message. It
 can also save a **max frame** and a **sum frame** of those frames. Frames
 that are never picked are let go.
 
+Since 15 December 2026 it can also save **everything from a start to a
+stop**: a window opens on a start and closes on a stop, and every frame in
+between is saved. The start and stop are either **two serial messages**
+or **one of a camera's input lines going on and then off** (see "Start to
+stop" below).
+
 It is a plugin only. Typhon's core is unchanged (see "How it works").
 
 ## Turning it on
@@ -65,6 +71,52 @@ machines, so the user enters them:
 and shows each message as it arrives. Nothing is picked. Use it to see what
 the device really sends before choosing an ending or a text to match.
 
+## Start to stop
+
+Set **What a pick is → Save** to **Everything from a start to a stop**.
+Then choose where the start and stop come from:
+
+| Start and stop come from | How |
+|---|---|
+| **Serial: a start message, then a stop message** | A message containing **Start message contains** (default `START`) opens a window; one containing **Stop message contains** (default `STOP`) closes it. Case is ignored. A stop with no window open, or a start while one is open, does nothing. The same text for both makes each message toggle the window. The serial port boxes are as above. |
+| **Camera input line: on, then off** | **Camera with the line** (blank: the first buffered camera; it need not be buffered itself), its **Input line** (Line1, Line3 …; the list is the camera's input lines), and **Window is open while the line is** **High** (opens when the line goes high, closes when it goes low) or **Low** (the other way round). No serial port is used. |
+
+**Also keep before the start / after the stop** add frames (or seconds, in
+the **Count in** unit) either side of the window. The ones before come
+from the buffer, so the buffer holds only that much; 0 (the default) holds
+none.
+
+A window's frames are **written to disk as they come**, and added to the
+max and sum one at a time, so a window can be as long as the disk allows;
+only the max and sum are held. If the disk falls more than the **Memory
+limit** behind, the frames that would pass it are not saved (nor added to
+the max and sum), and the row counts them in `frames_lost`.
+
+Each window is saved as `<run>_picked/window_0001/` with the same files as
+a pick (frames, max.png, sum.tif, sum_preview.png) and a row of
+`picks.csv`. **Start now** and **Stop now** (during a run) open and close a
+window by hand. With the (simulated) port, **Send a test message** sends
+the start and the stop in turn, and the simulated device does too.
+
+With a line:
+
+- Start checks that the camera's lines can be watched (a Basler's can)
+  and that it has that input line. A line set to Output is not an input.
+- The line is watched as Triggering's "Find my trigger line" watches it:
+  by a free counter of the camera counting both edges where it has one
+  (no edge is missed, however short), else by reading the line's level
+  every 2 ms. Each edge turns the window on or off.
+- If the line is already on when the run starts, a window opens at once.
+- Every 0.1 s the line's level is read; if it disagrees with the window
+  for 0.3 s (an edge missed), the window is put right and the log says so.
+- A trigger through a CoaXPress frame grabber (CxpTrigger0) has no level to
+  read: it is taken as off at Start and only its edges are used.
+- The line need not be the camera's trigger. The camera stays in
+  "Triggered: snapshot" from Software, as for any buffered run.
+
+A window with no stop is closed by the end of the run and saved, with
+status "no stop came: the run ended".
+
 ## What a pick saves
 
 | Box | Meaning |
@@ -100,7 +152,12 @@ Each pick is saved under the camera's run folder:
 
 `picks.csv` columns: pick, camera, received (this PC's time), message, unit,
 before_asked, before_got, after_asked, after_got, first_frame, last_frame,
-frames_saved, max_file, sum_file, sum_type, folder, status, note.
+frames_saved, max_file, sum_file, sum_type, folder, status, note, kind,
+between_got, stop_message, stopped, window_s, frames_lost. `kind` is
+`around` for a pick around one message and `window` for a start-to-stop
+window; the last five are a window's (frames between start and stop, the
+stop message or line edge, when it came, the window's length in seconds,
+and frames not saved because the disk was behind).
 "ok, fewer before than asked" means the buffer did not yet hold that many,
 for example right after Start. "cut short: the run ended" means the run
 stopped before all the "after" frames came. That pick is still saved with
@@ -110,7 +167,8 @@ Overlapping picks each get their own frames. A frame in two picks is saved
 in both folders.
 
 The run's end record (`<run>_run_end.json`, "plugins" -> "typhon.buffer_pick")
-holds the settings, the number of picks and messages, any serial error,
+holds the settings, the number of picks, windows, messages and line edges,
+any serial or line error,
 picks cut short, frames let go because of the memory limit, and the
 folders.
 
@@ -155,7 +213,8 @@ at 9600 baud.
 
 ## Not done yet
 
-- Not yet tried with a real serial device or a real camera.
+- Not yet tried with a real serial device or a real camera, nor a real
+  start/stop line.
 - The PC's own clock is used, not the camera's frame timestamps.
 - Downsample is not applied to the picked frames. They are saved as the
   camera sent them.

@@ -330,7 +330,9 @@ same list.
   `tools/dream3d/TyphonHomography/`): `docs/typhon_homography.md`.
 - The Buffer and pick plugin (`typhon_plugins/buffer_pick/`: the last frames
   of a triggered run kept in memory, and the ones around each serial
-  message saved, with a max frame and a 32-bit sum frame; the serial port
+  message saved, with a max frame and a 32-bit sum frame; or every frame
+  from a start to a stop, from two serial messages or a camera input line
+  going on then off, streamed to disk; the serial port
   set per machine, the baud rate an editable drop-down; Triggering's gate
   wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
   every frame): `docs/typhon_buffer_pick.md`.
@@ -341,9 +343,23 @@ same list.
   defects.csv, after each run, Check results, 3-D view; linked cameras
   painting once on the build plate through each camera's homography;
   `council_core/layer_defects*.py`): `docs/typhon_layer_defects.md`.
+- The CXP pulse layers plugin (`typhon_plugins/cxp_layers/`: Andy's
+  `cxp_db15_io_exemplar.py` script; pulses into a Basler CXP frame
+  grabber's DB15 I/O, counted by the grabber's TriggerInStatisticsPulseCount,
+  start and stop saving the tapped camera's frames into
+  `<root>/LayerNNNN/frame_NNNNNN.png` plus `layers.csv`; the grabber set
+  through the camera's TL node map and put back at Disarm; Pulse now):
+  `docs/typhon_cxp_layers.md`.
 - The Speech tab transcribing a video or audio file to Markdown or text
   (faster-whisper in a child process, GPU then CPU, saved beside the file,
   Download model on press): `docs/handoff/speech_transcribe_files_2026-11-20.md`.
+- Typhon's Layout dropdown (Classic plus calmer layouts A-D and modern dark
+  ones E, G, I, J, L, O, S of the same wireframe widgets, ROI and crop box
+  as one Region, plugins in a grid / Ctrl+K palette / dock tabs / chips /
+  cards with their panels lent to the window, the choice and pins in
+  `typhon_layout.json`; `council_qt/widgets/typhon_layouts.py`,
+  `typhon_plugin_hub.py`):
+  `docs/handoff/typhon_layouts_2026-12-16.md`.
 - The Council rebuilding Typhon (layout, wiring and the hand-built widgets,
   each graded apart; `run_typhon_recreate.py`, the oracle stub, the report):
   `docs/handoff/typhon_recreate_2026-10-22.md`.

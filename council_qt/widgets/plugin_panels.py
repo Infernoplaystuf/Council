@@ -133,6 +133,9 @@ class PluginStrip:
         #: The plugin buttons now on the strip, by plugin id.
         self.buttons: Dict[str, QPushButton] = {}
         self.windows: Dict[str, PanelWindow] = {}
+        #: Called after every refresh (a plugin switched on or off): the
+        #: Layout dropdown's plugin places keep in step (typhon_plugin_hub).
+        self.on_refresh: List[Callable[[], Any]] = []
         self.plugins_button = QPushButton(PLUGINS_BUTTON, toolbar)
         self.plugins_button.setObjectName("btn_plugins_window")
         self.plugins_button.setToolTip(
@@ -208,6 +211,11 @@ class PluginStrip:
             self._dress(b)
             box.insertWidget(box.indexOf(self.plugins_button), b)
             self.buttons[pid] = b
+        for fn in list(self.on_refresh):
+            try:
+                fn()
+            except Exception:                             # noqa: BLE001
+                pass
 
     # -- the windows -------------------------------------------------------
     def _places_path(self) -> Optional[Path]:
@@ -241,6 +249,19 @@ class PluginStrip:
     def open(self, pid: str) -> bool:
         """Show plugin `pid`'s window (built on first open); False when it
         has no panel to show — the status line says why."""
+        win = self.ensure(pid)
+        if win is None:
+            return False
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return True
+
+    def ensure(self, pid: str) -> Optional[PanelWindow]:
+        """Plugin `pid`'s window, built (not shown) on first use; None when
+        it has no panel to show — the status line says why. A layout that
+        shows panels inside the main window borrows `inner` from it and
+        gives it back with `hold`."""
         win = self.windows.get(pid)
         if win is None:
             title = f"{self._name(pid)} — {self.title}"
@@ -252,7 +273,7 @@ class PluginStrip:
                 self._say(f"{self._name(pid)} has no window to show "
                           f"({why or state})")
                 self.refresh()
-                return False
+                return None
             win.hold(inner)
             place = self._places().get(pid)
             rect = QRect(*place) if isinstance(place, list) and \
@@ -263,10 +284,7 @@ class PluginStrip:
                 win.resize(max(420, inner.sizeHint().width()),
                            max(640, inner.sizeHint().height()))
             self.windows[pid] = win
-        win.show()
-        win.raise_()
-        win.activateWindow()
-        return True
+        return win
 
     def close_window(self, pid: str) -> None:
         win = self.windows.pop(pid, None)

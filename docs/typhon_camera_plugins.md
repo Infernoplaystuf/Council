@@ -198,6 +198,14 @@ set, gives it each frame. The built-in **Basler homography** feature
 to show a corrected picture while the saved pictures stay the camera's
 own. A camera plugin of yours can call `tap.attach(device)` the same way
 only if it is built in; a plugin from someone else gets none of this.
+Several built-ins can watch the same frames at once with `tap.watch(fn)`
+(`fn(tap, frame)` on the grab thread, keeping only a reference): the
+built-in **CXP pulse layers** feature (`typhon_plugins/cxp_layers/`, guide
+`docs/typhon_cxp_layers.md`, 16 December 2026) does, saving one folder of
+frames per layer started and stopped by pulses into a Basler CXP frame
+grabber. It reaches the grabber through the transport-layer node map of
+the camera Typhon holds open (`GetTLNodeMap()`), sets only the grabber's
+trigger input and puts it back at Disarm.
 
 **Threads and time limits.** `activate`, `deactivate` and `discover` run on
 the UI thread, so keep them quick (`discover` may take a second or two).
@@ -547,6 +555,21 @@ The same folder, manifest, review and approval apply to:
   pick also shows numpy arrays used with no `import numpy` (their own
   methods: `astype`, `copy`, `max`, `tobytes`, comparisons and `+=`), and
   PNG and TIFF written with `zlib` and `struct`.
+  Its start-to-stop windows (15 December 2026) show how a feature plugin
+  watches a camera's input line with no core change: the camera's
+  `CameraHandle.facet("hardware_trigger")` gives `lines()`,
+  `states([line])` (True high, False low, None unknown) and
+  `watch([line], fire, edge)`, a started watcher whose `fire(line)` runs on
+  its own thread once per edge until `stop()`. `edge` is `"RisingEdge"`,
+  `"FallingEdge"` or `"AnyEdge"`. A Basler counts the edges with a free
+  counter of its own where it has one (a pulse is never missed), else
+  reads the line's level every 2 ms (the watcher's `note` says so).
+  Buffer and pick watches `"AnyEdge"`, turns its window on and off at each
+  edge, and checks the level every 0.1 s to put the window right if an
+  edge was missed. Facets are for built-in camera plugins' cameras; a
+  camera with none gives `None`. A window's frames go to the saver thread
+  one by one as they come (`Saver.put_call`), so they are written and added
+  to the max and sum without the window being held in memory.
   The built-in Layer defects (`typhon_plugins/layer_defects/`, guide
   `docs/typhon_layer_defects.md`) is a panel, datasets and run-hooks
   feature whose numpy, scipy and scikit-learn code is in
@@ -1032,6 +1055,16 @@ notes are `docs/typhon_plugin_api_notes.md`.
 ---
 
 ## Keeping this guide current
+
+**Your panel may move.** In the modern layouts of Typhon's Layout
+dropdown (E, G, L and S; `docs/handoff/typhon_layouts_2026-12-16.md`) the
+panel your `panel(parent)` hook returned is lent to the main window: it is
+reparented into a tab, a card or the inspector and given back to its own
+window later. It is still built once. Don't keep `parent` and assume it is
+the panel's window, and don't call `window()` once to remember it; size
+the panel with layouts, not fixed widths, so it fits a narrow column. A
+plugin's kind and the camera kind it fits are guessed from its name,
+description and `needs` (an `events` need: event cameras only).
 
 This guide must match the code. **Any change to Typhon's camera or plugin
 code updates this guide and the webcam example in the same change.** That

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "typhon.cxp_layers",
+  "short": "cxplayers",
+  "name": "CXP pulse layers",
+  "version": "0.1.0",
+  "api": "1.0",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:CxpLayersPlugin",
+  "needs": [],
+  "python": [],
+  "contributes": [
+    "panel"
+  ],
+  "files": [],
+  "network": "none"
+}

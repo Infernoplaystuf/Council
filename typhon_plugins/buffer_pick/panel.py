@@ -4,7 +4,9 @@ baud rate — the usual ones in the list, any other typed — data bits,
 parity, stop bits, what ends a message), which messages pick, how much
 before and after (frames or seconds), what is saved (the frames, a max
 frame, a sum frame), the memory limit; Listen to the port, Pick now, and a
-log of the messages and picks. Every edit is kept in the project at once;
+log of the messages and picks. Or (15 December 2026) every frame from a
+start to a stop: two serial messages, or a camera's input line going on
+and then off; Start now and Stop now. Every edit is kept in the project at once;
 a run in progress keeps the settings it started with.
 
 Qt widgets only (QtCore, QtGui, QtWidgets: design 3.11's rule for panels).
@@ -24,8 +26,10 @@ from . import core
 
 REFRESH_MS = 500
 INTRO = ("Keeps the last frames of a triggered run in memory and saves the "
-         "ones around each serial message, with a max and a sum frame if "
-         "ticked. In Triggering use \"Triggered: snapshot\" from Software. "
+         "ones around each serial message, or every frame from a start to "
+         "a stop (two serial messages, or a camera input line going on then "
+         "off), with a max and a sum frame if ticked. In Triggering use "
+         "\"Triggered: snapshot\" from Software. "
          "Guide: docs/typhon_buffer_pick.md.")
 
 
@@ -88,7 +92,59 @@ class BufferPickPanel(QWidget):
         col.addWidget(self.cameras_group)
 
         # -- the port -------------------------------------------------------
+        # -- what a pick is ---------------------------------------------------
+        mode_group = QGroupBox("What a pick is", body)
+        self.mode_form = mform = QFormLayout(mode_group)
+        self.mode_box = QComboBox(mode_group)
+        self.mode_box.addItems(list(core.MODES))
+        self.mode_box.setCurrentText(s.mode)
+        self.mode_box.setToolTip(
+            "Frames around one message: a set number before and after it. "
+            "Everything from a start to a stop: every frame in between, "
+            "written to disk as it comes")
+        mform.addRow("Save", self.mode_box)
+        self.from_box = QComboBox(mode_group)
+        self.from_box.addItems(list(core.WINDOW_SOURCES))
+        self.from_box.setCurrentText(s.window_from)
+        mform.addRow("Start and stop come from", self.from_box)
+        self.start_edit = QLineEdit(s.start_text, mode_group)
+        self.start_edit.setPlaceholderText("e.g. START (case ignored)")
+        self.start_edit.setToolTip("A message containing this opens the "
+                                   "window. The same text as the stop "
+                                   "makes each message toggle it")
+        mform.addRow("Start message contains", self.start_edit)
+        self.stop_edit = QLineEdit(s.stop_text, mode_group)
+        self.stop_edit.setPlaceholderText("e.g. STOP (case ignored)")
+        mform.addRow("Stop message contains", self.stop_edit)
+        self.line_camera_box = QComboBox(mode_group)
+        self.line_camera_box.setToolTip(
+            "The camera whose input line is wired to the start/stop signal "
+            "(it need not be one that is buffered). Blank: the first "
+            "buffered camera")
+        mform.addRow("Camera with the line", self.line_camera_box)
+        self.line_box = QComboBox(mode_group)
+        self.line_box.setEditable(True)
+        self.line_box.setToolTip("The camera's input line (Line1, Line3 "
+                                 "...); not one set to Output")
+        mform.addRow("Input line", self.line_box)
+        self.active_box = QComboBox(mode_group)
+        self.active_box.addItems(list(core.LINE_ACTIVE))
+        self.active_box.setCurrentText(s.line_active)
+        self.active_box.setToolTip("High: the window opens when the line "
+                                   "goes high and closes when it goes low. "
+                                   "Low: the other way round")
+        mform.addRow("Window is open while the line is", self.active_box)
+        self.pad_before_box = _spin(mode_group, 0.0, 100000.0, s.pad_before,
+                                    2)
+        self.pad_before_box.setToolTip("Taken from the buffer when the "
+                                       "start comes")
+        mform.addRow("Also keep before the start", self.pad_before_box)
+        self.pad_after_box = _spin(mode_group, 0.0, 100000.0, s.pad_after, 2)
+        mform.addRow("Also keep after the stop", self.pad_after_box)
+        col.addWidget(mode_group)
+
         port_group = QGroupBox("Serial port (this machine's device)", body)
+        self.port_group = port_group
         self.port_form = form = QFormLayout(port_group)
         row = QHBoxLayout()
         self.port_box = QComboBox(port_group)
@@ -137,6 +193,7 @@ class BufferPickPanel(QWidget):
         # -- the pick -----------------------------------------------------------
         pick_group = QGroupBox("Which messages pick, and what", body)
         self.pick_form = pform = QFormLayout(pick_group)
+        self.pick_group = pick_group
         self.match_box = QComboBox(pick_group)
         self.match_box.addItems(list(core.MATCHES))
         self.match_box.setCurrentText(s.match)
@@ -183,7 +240,14 @@ class BufferPickPanel(QWidget):
         self.pick_button = QPushButton("Pick now", body)
         self.pick_button.setToolTip("During a run: a pick as if a message "
                                     "had come")
-        for b in (self.listen_button, self.send_button, self.pick_button):
+        self.start_button = QPushButton("Start now", body)
+        self.start_button.setToolTip("During a run: open a window as if "
+                                     "the start had come")
+        self.stop_button = QPushButton("Stop now", body)
+        self.stop_button.setToolTip("During a run: close the open window "
+                                    "as if the stop had come")
+        for b in (self.listen_button, self.send_button, self.pick_button,
+                  self.start_button, self.stop_button):
             buttons.addWidget(b)
         col.addLayout(buttons)
         self.said_label = QLabel("", body)
@@ -199,18 +263,25 @@ class BufferPickPanel(QWidget):
         self._logged: Any = None
 
         self._fill_ports()
+        self._fill_line_cameras()
         self._loading = False
         self._show_rows()
 
         for box in (self.bits_box, self.parity_box, self.stop_box,
-                    self.ending_box, self.match_box, self.unit_box):
+                    self.ending_box, self.match_box, self.unit_box,
+                    self.mode_box, self.from_box, self.active_box,
+                    self.line_box):
             box.currentTextChanged.connect(self._edited)
         self.port_box.currentTextChanged.connect(self._edited)
         self.baud_box.currentTextChanged.connect(self._edited)
-        for edit in (self.custom_edit, self.match_edit, self.sim_text):
+        self.line_camera_box.currentTextChanged.connect(
+            self._line_camera_edited)
+        for edit in (self.custom_edit, self.match_edit, self.sim_text,
+                     self.start_edit, self.stop_edit):
             edit.editingFinished.connect(self._edited)
         for spin in (self.before_box, self.after_box, self.memory_box,
-                     self.sim_every):
+                     self.sim_every, self.pad_before_box,
+                     self.pad_after_box):
             spin.valueChanged.connect(self._edited)
         for box in (self.enabled_box, self.frames_box, self.max_box,
                     self.sum_box):
@@ -219,6 +290,8 @@ class BufferPickPanel(QWidget):
         self.listen_button.clicked.connect(self.toggle_listen)
         self.send_button.clicked.connect(self.send_test)
         self.pick_button.clicked.connect(self.pick_now)
+        self.start_button.clicked.connect(self.start_now)
+        self.stop_button.clicked.connect(self.stop_now)
 
         self.timer = QTimer(self)
         self.timer.setInterval(REFRESH_MS)
@@ -238,6 +311,43 @@ class BufferPickPanel(QWidget):
             self.port_box.addItem(current)
         self.port_box.setCurrentText(current)
         self._loading = was
+
+    def _fill_line_cameras(self) -> None:
+        """The cameras whose line may be watched, and that camera's lines."""
+        was = self._loading
+        self._loading = True
+        current = self.plugin.settings.line_camera
+        names = [""] + self.plugin.frame_cameras()
+        if current and current not in names:
+            names.append(current)
+        if [self.line_camera_box.itemText(i) for i in
+                range(self.line_camera_box.count())] != names:
+            self.line_camera_box.clear()
+            self.line_camera_box.addItems(names)
+        self.line_camera_box.setCurrentText(current)
+        self._fill_lines()
+        self._loading = was
+
+    def _fill_lines(self) -> None:
+        was = self._loading
+        self._loading = True
+        current = self.plugin.settings.line
+        lines = self.plugin.camera_lines(
+            self.line_camera_box.currentText().strip())
+        if current and current not in lines:
+            lines = lines + [current]
+        self.line_box.clear()
+        self.line_box.addItems(lines)
+        self.line_box.setCurrentText(current)
+        self._loading = was
+
+    def _line_camera_edited(self, *_: Any) -> None:
+        if self._loading:
+            return
+        self.plugin.update_settings(
+            {"line_camera": self.line_camera_box.currentText().strip()})
+        self._fill_lines()
+        self._edited()
 
     def _fill_cameras(self) -> None:
         """One box per connected frame camera; built again when the rig's
@@ -259,6 +369,7 @@ class BufferPickPanel(QWidget):
         self.cameras_note.setText(
             "" if names else "No frame camera connected. Every triggered "
             "frame camera is buffered until some are unticked here.")
+        self._fill_line_cameras()
 
     def cameras_value(self) -> str:
         """The "cameras" setting the boxes make: "" for all ticked (and
@@ -294,7 +405,16 @@ class BufferPickPanel(QWidget):
                 "save_sum": self.sum_box.isChecked(),
                 "memory_gb": self.memory_box.value(),
                 "simulated_every_s": self.sim_every.value(),
-                "simulated_text": self.sim_text.text()}
+                "simulated_text": self.sim_text.text(),
+                "mode": self.mode_box.currentText(),
+                "window_from": self.from_box.currentText(),
+                "start_text": self.start_edit.text(),
+                "stop_text": self.stop_edit.text(),
+                "line_camera": self.line_camera_box.currentText().strip(),
+                "line": self.line_box.currentText().strip(),
+                "line_active": self.active_box.currentText(),
+                "pad_before": self.pad_before_box.value(),
+                "pad_after": self.pad_after_box.value()}
 
     def _edited(self, *_: Any) -> None:
         if self._loading:
@@ -310,16 +430,36 @@ class BufferPickPanel(QWidget):
                   self.ending_box.currentText() == core.ENDING_CUSTOM)
         _show_row(self.port_form, self.sim_every, simulated)
         _show_row(self.port_form, self.sim_text, simulated)
-        _show_row(self.pick_form, self.match_edit,
+        window = self.mode_box.currentText() == core.MODE_WINDOW
+        line = window and self.from_box.currentText() == core.FROM_LINE
+        _show_row(self.mode_form, self.from_box, window)
+        for field in (self.start_edit, self.stop_edit):
+            _show_row(self.mode_form, field, window and not line)
+        for field in (self.line_camera_box, self.line_box, self.active_box):
+            _show_row(self.mode_form, field, line)
+        for field in (self.pad_before_box, self.pad_after_box):
+            _show_row(self.mode_form, field, window)
+        self.port_group.setVisible(not line)
+        _show_row(self.pick_form, self.match_box, not window)
+        _show_row(self.pick_form, self.match_edit, not window and
                   self.match_box.currentText() == core.MATCH_TEXT)
+        _show_row(self.pick_form, self.before_box, not window)
+        _show_row(self.pick_form, self.after_box, not window)
+        self.pick_group.setTitle("What is saved" if window else
+                                 "Which messages pick, and what")
+        self.listen_button.setVisible(not line)
+        self.pick_button.setVisible(not window)
+        self.start_button.setVisible(window)
+        self.stop_button.setVisible(window)
         decimals = 0 if self.unit_box.currentText() == core.UNIT_FRAMES else 2
         suffix = " frames" if decimals == 0 else " s"
-        for spin in (self.before_box, self.after_box):
+        for spin in (self.before_box, self.after_box, self.pad_before_box,
+                     self.pad_after_box):
             spin.blockSignals(True)
             spin.setDecimals(decimals)
             spin.setSuffix(suffix)
             spin.blockSignals(False)
-        self.send_button.setVisible(simulated)
+        self.send_button.setVisible(simulated and not line)
 
     # -- buttons -------------------------------------------------------------
     def toggle_listen(self) -> str:
@@ -343,11 +483,32 @@ class BufferPickPanel(QWidget):
         self.refresh()
         return said
 
+    def start_now(self) -> str:
+        said = self.plugin.window_now(True)
+        self.said_label.setText(said)
+        self.refresh()
+        return said
+
+    def stop_now(self) -> str:
+        said = self.plugin.window_now(False)
+        self.said_label.setText(said)
+        self.refresh()
+        return said
+
     # -- the readout ---------------------------------------------------------
     def _status_words(self) -> str:
         st = self.plugin.status()
         parts = []
-        if st["running"]:
+        if st["running"] and self.plugin.settings.window:
+            parts.append(f"run {st['run']}: {st['windows']} window(s)")
+            parts.append(f"window {st['window_open']} open"
+                         if st["window_open"] else "no window open")
+            if st.get("line"):
+                parts.append(f"watching {st['line']}")
+            for cam, (n, size) in st["buffers"].items():
+                parts.append(f"{cam}: {n} frames held "
+                             f"({size / (1 << 20):.0f} MB)")
+        elif st["running"]:
             parts.append(f"run {st['run']}: {st['picks']} pick(s)")
             for cam, (n, size) in st["buffers"].items():
                 parts.append(f"{cam}: {n} frames held "
@@ -375,7 +536,10 @@ class BufferPickPanel(QWidget):
         self.listen_button.setText("Stop listening" if self.plugin.listening
                                    else "Listen to the port")
         self.listen_button.setEnabled(self.plugin.listener is None)
-        self.pick_button.setEnabled(self.plugin.listener is not None)
+        running = bool(self.plugin.active)
+        self.pick_button.setEnabled(running)
+        self.start_button.setEnabled(running and not self.plugin.window)
+        self.stop_button.setEnabled(running and bool(self.plugin.window))
         self.status_label.setText(self._status_words())
         lines = list(self.plugin.log)
         key = (len(lines), lines[-1] if lines else "")

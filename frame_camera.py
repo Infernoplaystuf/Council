@@ -3464,12 +3464,36 @@ def attach(app: Any, view: str = "live_view",
         _LIVE.tabs.close()             # an earlier window's, now replaced
     _LIVE.tabs = settings_tabs
     app._settings_tabs = settings_tabs
+    _attach_layouts(app)
     if first_run and _needs_setup() and not _dialogs_disabled():
         # After the window is up, not inside __init__: a modal dialog opened
         # while the main window is still being built has no window on screen
         # to sit over.
         QTimer.singleShot(0, lambda: (wizard or _first_run)(app))
     return timer
+
+
+def _attach_layouts(app: Any) -> None:
+    """A "Typhon (plugins)" window: the Layout dropdown (Classic and the
+    calmer and modern layouts of the same widgets, council_qt.widgets.
+    typhon_layouts; Andy, 16 December 2026). Any other app is left as it
+    is."""
+    try:
+        from council_qt.widgets import typhon_layouts
+        def shown() -> Optional[Dict[str, Any]]:
+            # The camera the main view shows (layout O's chips).
+            slot = _RIG.active
+            info = getattr(slot, "info", None) if slot is not None else None
+            if info is None or getattr(slot, "device", None) is None:
+                return None
+            return {"name": slot.name, "label": info.label,
+                    "kind": info.kind}
+
+        typhon_layouts.attach(app, _LIVE.setup_path, _LIVE.tiles, shown)
+    except Exception as exc:                              # noqa: BLE001
+        # A layout must never stop the camera window from opening.
+        import sys as _sys
+        print(f"[Typhon layouts] not available: {exc}", file=_sys.stderr)
 
 
 # ======================================================================

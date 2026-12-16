@@ -55,6 +55,20 @@ MATCHES: Tuple[str, ...] = (MATCH_ANY, MATCH_TEXT)
 UNIT_FRAMES = "Frames"
 UNIT_SECONDS = "Seconds"
 UNITS: Tuple[str, ...] = (UNIT_FRAMES, UNIT_SECONDS)
+#: What a pick is (Andy, 15 December 2026): the frames around one message
+#: (before and after it), or every frame from a start to a stop.
+MODE_AROUND = "Frames around one message"
+MODE_WINDOW = "Everything from a start to a stop"
+MODES: Tuple[str, ...] = (MODE_AROUND, MODE_WINDOW)
+#: Where a window's start and stop come from: two serial messages, or one
+#: of a camera's input lines going on and then off.
+FROM_SERIAL = "Serial: a start message, then a stop message"
+FROM_LINE = "Camera input line: on, then off"
+WINDOW_SOURCES: Tuple[str, ...] = (FROM_SERIAL, FROM_LINE)
+#: Which level of the line is "on" (opens the window).
+LINE_HIGH = "High"
+LINE_LOW = "Low"
+LINE_ACTIVE: Tuple[str, ...] = (LINE_HIGH, LINE_LOW)
 #: The port that is not a port: a pretend device sending a message every
 #: few seconds, for trying the plugin with no hardware.
 SIMULATED_PORT = "(simulated)"
@@ -139,6 +153,24 @@ class PickSettings:
     #: November 2026: one Basler picked by serial while another takes the
     #: PLC's triggers and an EVK4 records).
     cameras: str = ""
+    #: Start to stop (15 December 2026): MODE_WINDOW saves every frame
+    #: from the start to the stop, streamed to disk as they come.
+    mode: str = MODE_AROUND
+    window_from: str = FROM_SERIAL
+    #: Serial: a message containing start_text opens the window, one
+    #: containing stop_text closes it (case ignored; the same text for both
+    #: makes each message toggle).
+    start_text: str = "START"
+    stop_text: str = "STOP"
+    #: Line: the camera slot whose input line is watched ("" = the first
+    #: buffered camera of the run), the line, and which level is "on".
+    line_camera: str = ""
+    line: str = "Line1"
+    line_active: str = LINE_HIGH
+    #: Also kept around a window: frames before its start (from the
+    #: buffer) and after its stop, in `unit`.
+    pad_before: float = 0.0
+    pad_after: float = 0.0
 
     def chosen(self) -> Tuple[str, ...]:
         """The cameras ticked, or () for every one."""
@@ -182,6 +214,14 @@ class PickSettings:
             made.match = MATCH_ANY
         if made.unit not in UNITS:
             made.unit = UNIT_FRAMES
+        if made.mode not in MODES:
+            made.mode = MODE_AROUND
+        if made.window_from not in WINDOW_SOURCES:
+            made.window_from = FROM_SERIAL
+        if made.line_active not in LINE_ACTIVE:
+            made.line_active = LINE_HIGH
+        made.pad_before = max(0.0, made.pad_before)
+        made.pad_after = max(0.0, made.pad_after)
         made.before = max(0.0, made.before)
         made.after = max(0.0, made.after)
         made.memory_gb = max(0.05, made.memory_gb)
@@ -200,19 +240,42 @@ class PickSettings:
     def simulated(self) -> bool:
         return self.port == SIMULATED_PORT
 
+    @property
+    def window(self) -> bool:
+        """Start to stop, rather than around one message."""
+        return self.mode == MODE_WINDOW
+
+    @property
+    def from_line(self) -> bool:
+        """A window opened and closed by a camera's input line."""
+        return self.window and self.window_from == FROM_LINE
+
+    @property
+    def uses_serial(self) -> bool:
+        """Whether runs open the serial port."""
+        return not self.from_line
+
     def problem(self) -> str:
         """Why runs cannot use these settings, or ""."""
-        if not str(self.port).strip():
-            return "no serial port chosen (pick one, or (simulated))"
-        if self.ending == ENDING_CUSTOM:
-            try:
-                parse_ending(self.custom_ending)
-            except ValueError as exc:
-                return str(exc)
-        if self.match == MATCH_TEXT and not self.match_text.strip():
-            return "\"Message contains\" needs the text to look for"
+        if self.uses_serial:
+            if not str(self.port).strip():
+                return "no serial port chosen (pick one, or (simulated))"
+            if self.ending == ENDING_CUSTOM:
+                try:
+                    parse_ending(self.custom_ending)
+                except ValueError as exc:
+                    return str(exc)
         if not (self.save_frames or self.save_max or self.save_sum):
             return "nothing to save: tick frames, max or sum"
+        if self.window:
+            if self.from_line:
+                if not str(self.line).strip():
+                    return "no input line chosen (Line1, Line2 ...)"
+            elif not (self.start_text.strip() and self.stop_text.strip()):
+                return "a window needs both a start text and a stop text"
+            return ""
+        if self.match == MATCH_TEXT and not self.match_text.strip():
+            return "\"Message contains\" needs the text to look for"
         if self.before <= 0 and self.after <= 0:
             return "before and after are both 0: a pick would hold no frame"
         return ""
@@ -221,11 +284,37 @@ class PickSettings:
         """(before, after) in frames, for the Frames unit."""
         return int(math.ceil(self.before)), int(math.ceil(self.after))
 
+    def keep_before(self) -> float:
+        """How much the buffer holds back: a pick's "before", or a
+        window's frames before its start."""
+        return self.pad_before if self.window else self.before
+
+    def simulated_texts(self) -> Tuple[str, ...]:
+        """What (simulated) sends, in turn: the start and stop texts in a
+        serial window, else the simulated message."""
+        if self.window and not self.from_line:
+            return (self.start_text, self.stop_text)
+        return (self.simulated_text,)
+
     def words(self) -> str:
         unit = "frames" if self.unit == UNIT_FRAMES else "s"
         saves = [w for on, w in ((self.save_frames, "frames"),
                                  (self.save_max, "max"),
                                  (self.save_sum, "sum")) if on]
+        if self.window:
+            if self.from_line:
+                cam = self.line_camera or "the first buffered camera"
+                rule = (f"{cam}'s {self.line} {self.line_active.lower()} "
+                        f"to {('low' if self.line_active == LINE_HIGH else 'high')}")
+            else:
+                rule = (f"a message containing {self.start_text!r} to one "
+                        f"containing {self.stop_text!r}")
+            pads = ""
+            if self.pad_before > 0 or self.pad_after > 0:
+                pads = (f" (and {_num(self.pad_before)} {unit} before, "
+                        f"{_num(self.pad_after)} {unit} after)")
+            return (f"every frame from {rule}{pads}; saves "
+                    f"{', '.join(saves)}")
         rule = ("any message" if self.match == MATCH_ANY
                 else f"messages containing {self.match_text!r}")
         return (f"{_num(self.before)} {unit} before, {_num(self.after)} "
@@ -242,6 +331,26 @@ def matches(settings: PickSettings, message: str) -> bool:
         return bool(message.strip())
     want = settings.match_text.strip().lower()
     return bool(want) and want in message.lower()
+
+
+#: What a message does to a window.
+OPEN = "start"
+CLOSE = "stop"
+
+
+def window_action(settings: PickSettings, message: str, is_open: bool
+                  ) -> str:
+    """OPEN, CLOSE or "" for `message` in a serial window, given whether a
+    window is open now (case ignored). A stop with no window open, or a
+    start while one is, does nothing — so the same text for both toggles."""
+    text = message.lower()
+    start = settings.start_text.strip().lower()
+    stop = settings.stop_text.strip().lower()
+    if is_open and stop and stop in text:
+        return CLOSE
+    if not is_open and start and start in text:
+        return OPEN
+    return ""
 
 
 class Splitter:
@@ -277,13 +386,17 @@ def _text(data: bytes) -> str:
 # ======================================================================
 class SimulatedPort:
     """What `(simulated)` opens: pyserial's read(n) and close(), sending
-    `text` and the ending every `every_s` seconds; `send(text)` sends one
-    at once (the tests, and "Send a test message")."""
+    `text` and the ending every `every_s` seconds (`text` a list: each in
+    turn — a window's start, then its stop); `send(text)` sends one at once
+    (the tests, and "Send a test message")."""
 
-    def __init__(self, every_s: float, text: str, ending: bytes,
+    def __init__(self, every_s: float, text: Any, ending: bytes,
                  clock: Callable[[], float] = time.monotonic) -> None:
         self.every_s = max(0.05, float(every_s))
-        self.text = str(text or "TRIG")
+        texts = ([str(t) for t in text if str(t)]
+                 if isinstance(text, (list, tuple)) else [str(text or "")])
+        self.texts = [t for t in texts if t] or ["TRIG"]
+        self._turn = 0
         self.ending = ending
         self._clock = clock
         self._next = clock() + self.every_s
@@ -305,11 +418,26 @@ class SimulatedPort:
             now = self._clock()
             if now >= self._next:
                 self._next = now + self.every_s
-                return self.text.encode("utf-8") + self.ending
+                text = self.texts[self._turn % len(self.texts)]
+                self._turn += 1
+                return text.encode("utf-8") + self.ending
             if now >= end:
                 return b""
             time.sleep(min(0.01, max(0.0, end - now)))
         return b""
+
+    def send_next(self) -> str:
+        """Sends, at once, what it would have sent next on its own; that."""
+        with self._lock:
+            text = self.texts[self._turn % len(self.texts)]
+            self._turn += 1
+        self.send(text)
+        return text
+
+    @property
+    def text(self) -> str:
+        """The next message it will send on its own."""
+        return self.texts[self._turn % len(self.texts)]
 
     def close(self) -> None:
         self.closed = True
@@ -369,6 +497,95 @@ class Pick:
         return self.before + self.after
 
 
+@dataclass
+class Window:
+    """One start-to-stop window on one camera (15 December 2026). Its
+    frames are not held: each goes to the saver as it comes, which writes
+    it and adds it to the max and sum at once, so a window may be as long
+    as the disk allows."""
+    number: int
+    camera: str
+    message: str
+    t: float
+    wall: float
+    unit: str
+    want_before: float
+    want_after: float
+    #: when the stop came (None: still open), its message and wall time
+    t_stop: Optional[float] = None
+    stop_message: str = ""
+    stop_wall: float = 0.0
+    before_got: int = 0
+    between_got: int = 0
+    after_got: int = 0
+    #: frames not saved because the saver was too far behind (more than
+    #: the memory limit waiting to be written)
+    lost: int = 0
+    short_before: int = 0
+    done: bool = False
+    status: str = ""
+    job: Any = None
+
+    @property
+    def open(self) -> bool:
+        return self.t_stop is None
+
+    def after_full(self, held: Optional["Held"], now: float) -> bool:
+        """Once stopped: whether its "after" frames are all in (`held`,
+        the frame offered, or None: just the time)."""
+        if self.t_stop is None:
+            return False
+        if self.unit == UNIT_SECONDS:
+            t = held.t if held is not None else now
+            return t - self.t_stop > self.want_after + EPS
+        return self.after_got >= int(math.ceil(self.want_after))
+
+
+class Stacker:
+    """Max and sum built one frame at a time, as stack() does for a list:
+    frames of another size or type than the first are skipped (counted)."""
+
+    def __init__(self, want_max: bool, want_sum: bool) -> None:
+        self.want_max, self.want_sum = want_max, want_sum
+        self.first: Any = None
+        self.top: Any = None
+        self.total: Any = None
+        self.used = 0
+        self.skipped = 0
+
+    def add(self, image: Any) -> bool:
+        if image is None:
+            return False
+        if self.first is None:
+            self.first = (image.shape, image.dtype)
+            if self.want_max:
+                self.top = image.copy()
+            if self.want_sum:
+                self.total = image.astype("uint64")
+            self.used = 1
+            return True
+        if (image.shape, image.dtype) != self.first:
+            self.skipped += 1
+            return False
+        self.used += 1
+        if self.want_max:
+            higher = image > self.top
+            self.top[higher] = image[higher]
+        if self.want_sum:
+            self.total += image
+        return True
+
+    def result(self) -> Tuple[Any, Any]:
+        """(max, sum): the sum as unsigned 32-bit while it fits, else
+        64-bit float."""
+        total = self.total
+        if total is not None:
+            biggest = int(total.max()) if total.size else 0
+            total = (total.astype("uint32") if biggest <= UINT32_MAX
+                     else total.astype("float64"))
+        return self.top, total
+
+
 # ======================================================================
 # The buffer: a triggered run's gate, wrapped
 # ======================================================================
@@ -396,6 +613,9 @@ class BufferGate:
         self._bytes = 0
         self._limit = int(settings.memory_gb * (1 << 30))
         self._waiting: List[Pick] = []
+        self._windows: List[Window] = []
+        #: bytes of window frames handed to the saver and not yet written
+        self._queued = 0
         self.frames_seen = 0
         #: frames let go early because of the memory limit
         self.trimmed = 0
@@ -431,20 +651,35 @@ class BufferGate:
                 if pick.take(held):
                     self._waiting.remove(pick)
                     done.append(pick)
+            ended: List[Window] = []
+            for win in list(self._windows):
+                if win.open:
+                    self._send(win, held, "between")
+                elif win.after_full(held, held.t):
+                    ended.append(win)
+                else:
+                    self._send(win, held, "after")
+                    if win.after_full(None, held.t):
+                        ended.append(win)
+            for win in ended:
+                self._windows.remove(win)
             self._ring.append(held)
             self._bytes += held.nbytes
             self._trim(held.t)
         for pick in done:
             self._finish(pick, "ok")
+        for win in ended:
+            self._finish_window(win, "ok")
 
     def _trim(self, now: float) -> None:
         s = self.settings
+        before = s.keep_before()
         if s.unit == UNIT_FRAMES:
-            keep = max(0, s.whole_frames()[0])
+            keep = max(0, int(math.ceil(before)))
             while len(self._ring) > keep:
                 self._drop()
         else:
-            while self._ring and now - self._ring[0].t > s.before + 0.05:
+            while self._ring and now - self._ring[0].t > before + 0.05:
                 self._drop()
         while self._ring and self._bytes > self._limit:
             self._drop()
@@ -483,18 +718,112 @@ class BufferGate:
             self._finish(made, "ok")
         return made
 
+    # -- windows (start to stop) ------------------------------------------------
+    def _before(self, t: float, want: float, unit: str
+                ) -> Tuple[List[Held], int]:
+        """The buffer's frames up to `t`: the last `want` frames or seconds
+        of them, and whether some were missing (1) or not (0). Under the
+        lock."""
+        ring = [h for h in self._ring if h.t <= t]
+        if want <= 0:
+            return [], 0
+        if unit == UNIT_FRAMES:
+            n = int(math.ceil(want))
+            got = ring[-n:]
+            return got, max(0, n - len(got))
+        got = [h for h in ring if t - h.t <= want + EPS]
+        short = int(bool(self.trimmed and t - self.started > want and (
+            not ring or ring[0].t > t - want + 0.001)))
+        return got, short
+
+    def open_window(self, number: int, message: str,
+                    t: Optional[float] = None) -> Window:
+        """A window opened at `t` (now): the frames from here until
+        close_window go to disk as they come, and the "before" ones from
+        the buffer at once."""
+        s = self.settings
+        t = self._clock() if t is None else float(t)
+        made = Window(number=int(number), camera=self.camera,
+                      message=str(message), t=t, wall=time.time(),
+                      unit=s.unit, want_before=s.pad_before,
+                      want_after=s.pad_after)
+        made.job = WindowJob(self, made)
+        with self._lock:
+            before, made.short_before = self._before(t, s.pad_before, s.unit)
+            for held in before:
+                self._send(made, held, "before")
+            self._windows.append(made)
+            self.picks += 1
+        return made
+
+    def close_window(self, message: str = "", t: Optional[float] = None
+                     ) -> List[Window]:
+        """The open windows stopped at `t` (now): finished at once when no
+        frames are kept after the stop, else as those come. The windows."""
+        t = self._clock() if t is None else float(t)
+        done: List[Window] = []
+        with self._lock:
+            stopped = [w for w in self._windows if w.open]
+            for win in stopped:
+                win.t_stop = t
+                win.stop_message = str(message)
+                win.stop_wall = time.time()
+                if win.after_full(None, t):
+                    self._windows.remove(win)
+                    done.append(win)
+        for win in done:
+            self._finish_window(win, "ok")
+        return stopped
+
+    def _send(self, win: Window, held: Held, part: str) -> None:
+        """`held` to the saver for `win` (under the lock): counted in its
+        part, or lost when the saver is more than the memory limit
+        behind."""
+        if self._queued + held.nbytes > self._limit and self._queued:
+            win.lost += 1
+            return
+        self._queued += held.nbytes
+        setattr(win, f"{part}_got", getattr(win, f"{part}_got") + 1)
+        job = win.job
+        self.saver.put_call(lambda: job.write(held))
+
+    def written(self, nbytes: int) -> None:
+        """A window frame is written (the saver's thread)."""
+        with self._lock:
+            self._queued = max(0, self._queued - int(nbytes))
+
+    def _finish_window(self, win: Window, status: str) -> None:
+        win.done = True
+        if win.short_before and status == "ok":
+            status = "ok, fewer before than asked"
+        win.status = status
+        job = win.job
+        self.saver.put_call(job.close)
+
+    @property
+    def windows_open(self) -> int:
+        with self._lock:
+            return sum(1 for w in self._windows if w.open)
+
     def expire(self) -> int:
-        """Seconds picks whose time is over though no frame came after it
-        (the camera stopped sending): finished now. How many."""
+        """Seconds picks (and stopped windows) whose time is over though no
+        frame came after it (the camera stopped sending): finished now. How
+        many."""
         now = self._clock()
         with self._lock:
             over = [p for p in self._waiting if p.unit == UNIT_SECONDS
                     and p.complete_now(now)]
             for p in over:
                 self._waiting.remove(p)
+            ended = [w for w in self._windows if not w.open
+                     and w.unit == UNIT_SECONDS and w.after_full(None, now)]
+            for w in ended:
+                self._windows.remove(w)
         for p in over:
             self._finish(p, "ok")
-        return len(over)
+        for w in ended:
+            self._finish_window(w, "ok")
+        return len(over) + len(ended)
 
     def close(self, why: str = "the run ended") -> int:
         """No more frames: picks still waiting are saved with what they
@@ -502,6 +831,7 @@ class BufferGate:
         with self._lock:
             self.closed = True
             waiting, self._waiting = self._waiting, []
+            windows, self._windows = self._windows, []
             self._ring.clear()
             self._bytes = 0
         now = self._clock()
@@ -512,6 +842,15 @@ class BufferGate:
             else:
                 cut += 1
                 self._finish(p, f"cut short: {why}")
+        for w in windows:
+            if w.open:
+                cut += 1
+                self._finish_window(w, f"no stop came: {why}")
+            elif w.after_full(None, now):
+                self._finish_window(w, "ok")
+            else:
+                cut += 1
+                self._finish_window(w, f"cut short: {why}")
         return cut
 
     def _finish(self, pick: Pick, status: str) -> None:
@@ -547,33 +886,11 @@ def stack(images: List[Any], want_max: bool, want_sum: bool
     (others are skipped and counted). The max keeps the frames' type; the
     sum is added up in 64 bits and given back as unsigned 32-bit while it
     fits, else 64-bit float."""
-    first = None
-    top = total = None
-    used = skipped = 0
+    stacker = Stacker(want_max, want_sum)
     for image in images:
-        if image is None:
-            continue
-        if first is None:
-            first = image
-            if want_max:
-                top = image.copy()
-            if want_sum:
-                total = image.astype("uint64")
-            used = 1
-            continue
-        if image.shape != first.shape or image.dtype != first.dtype:
-            skipped += 1
-            continue
-        used += 1
-        if want_max:
-            higher = image > top
-            top[higher] = image[higher]
-        if want_sum:
-            total += image
-    if total is not None:
-        biggest = int(total.max()) if total.size else 0
-        total = (total.astype("uint32") if biggest <= UINT32_MAX
-                 else total.astype("float64"))
+        stacker.add(image)
+    top, total = stacker.result()
+    used, skipped = stacker.used, stacker.skipped
     return top, total, used, skipped
 
 
@@ -753,7 +1070,12 @@ PICKS_CSV = "picks.csv"
 PICKS_COLUMNS = ("pick", "camera", "received", "message", "unit",
                  "before_asked", "before_got", "after_asked", "after_got",
                  "first_frame", "last_frame", "frames_saved", "max_file",
-                 "sum_file", "sum_type", "folder", "status", "note")
+                 "sum_file", "sum_type", "folder", "status", "note",
+                 # 15 December 2026: start-to-stop windows ("kind" is
+                 # "around" for a pick around one message, "window" for
+                 # one; the rest are a window's)
+                 "kind", "between_got", "stop_message", "stopped",
+                 "window_s", "frames_lost")
 
 
 def _stamp(wall: float) -> str:
@@ -779,7 +1101,7 @@ def save_pick(gate: BufferGate, pick: Pick) -> Dict[str, Any]:
         "first_frame": _index(frames[0].frame) if frames else "",
         "last_frame": _index(frames[-1].frame) if frames else "",
         "frames_saved": 0, "max_file": "", "sum_file": "", "sum_type": "",
-        "folder": "", "status": pick.status, "note": ""}
+        "folder": "", "status": pick.status, "note": "", "kind": "around"}
     notes = []
     top_folder = gate.picked_folder()
     if top_folder is None:
@@ -810,30 +1132,142 @@ def save_pick(gate: BufferGate, pick: Pick) -> Dict[str, Any]:
         if skipped:
             notes.append(f"{skipped} frames of another size or type were "
                          f"left out of max and sum")
-        if top is not None:
-            try:
-                write_new(folder / "max.png", png_bytes(top))
-                row["max_file"] = "max.png"
-            except ValueError:
-                write_new(folder / "max.tif", tiff_bytes(top))
-                row["max_file"] = "max.tif"
-            except OSError as exc:
-                notes.append(f"max: {exc}")
-        if total is not None:
-            try:
-                write_new(folder / "sum.tif", tiff_bytes(total))
-                row["sum_file"] = "sum.tif"
-                row["sum_type"] = str(total.dtype)
-                if str(total.dtype) != "uint32":
-                    notes.append("the sum passed 32 bits: saved as 64-bit "
-                                 "float")
-                write_new(folder / "sum_preview.png",
-                          png_bytes(scaled_16(total)))
-            except (ValueError, OSError) as exc:
-                notes.append(f"sum: {exc}")
+        _save_stacks(folder, top, total, row, notes)
     row["note"] = "; ".join(notes)
     _append_row(top_folder / PICKS_CSV, row)
     return row
+
+
+def _save_stacks(folder: Path, top: Any, total: Any, row: Dict[str, Any],
+                 notes: List[str]) -> None:
+    """max.png (max.tif past 16 bits), sum.tif and sum_preview.png into
+    `folder`; their names into `row`."""
+    if top is not None:
+        try:
+            write_new(folder / "max.png", png_bytes(top))
+            row["max_file"] = "max.png"
+        except ValueError:
+            write_new(folder / "max.tif", tiff_bytes(top))
+            row["max_file"] = "max.tif"
+        except OSError as exc:
+            notes.append(f"max: {exc}")
+    if total is not None:
+        try:
+            write_new(folder / "sum.tif", tiff_bytes(total))
+            row["sum_file"] = "sum.tif"
+            row["sum_type"] = str(total.dtype)
+            if str(total.dtype) != "uint32":
+                notes.append("the sum passed 32 bits: saved as 64-bit "
+                             "float")
+            write_new(folder / "sum_preview.png",
+                      png_bytes(scaled_16(total)))
+        except (ValueError, OSError) as exc:
+            notes.append(f"sum: {exc}")
+
+
+class WindowJob:
+    """A window's files, written on the saver's thread as its frames come:
+    `<camera folder>/<run>_picked/window_NNNN/` with each frame (if
+    ticked) and, at the end, max.png, sum.tif and sum_preview.png of every
+    frame of the window, and its row of picks.csv. Nothing but the max and
+    the sum is held between frames."""
+
+    def __init__(self, gate: "BufferGate", window: Window) -> None:
+        self.gate = gate
+        self.window = window
+        s = gate.settings
+        self.stacker = Stacker(s.save_max, s.save_sum)
+        self.folder: Optional[Path] = None
+        self.frames_saved = 0
+        self.first: Any = ""
+        self.last: Any = ""
+        self.seen = 0
+        self.notes: List[str] = []
+        self._no_folder = False
+
+    def _make_folder(self) -> Optional[Path]:
+        if self.folder is None and not self._no_folder:
+            top = self.gate.picked_folder()
+            if top is None:
+                self._no_folder = True
+            else:
+                self.folder = free_folder(
+                    top, f"window_{self.window.number:04d}")
+        return self.folder
+
+    def write(self, held: Held) -> None:
+        """One frame of the window: into the max and sum, and saved."""
+        try:
+            s = self.gate.settings
+            image = held.frame.image
+            index = _index(held.frame)
+            self.seen += 1
+            if self.first == "":
+                self.first = index
+            self.last = index
+            if s.save_max or s.save_sum:
+                self.stacker.add(image)
+            folder = self._make_folder()
+            if s.save_frames and folder is not None:
+                name = (f"frame_{index}.png" if index != "" else
+                        f"frame_n{self.seen:05d}.png")
+                try:
+                    try:
+                        write_new(folder / name, png_bytes(image))
+                    except FileExistsError:
+                        write_new(folder / f"frame_n{self.seen:05d}.png",
+                                  png_bytes(image))
+                    self.frames_saved += 1
+                except (ValueError, OSError) as exc:
+                    if len(self.notes) < 5:
+                        self.notes.append(f"frame {index}: {exc}")
+        finally:
+            self.gate.written(held.nbytes)
+
+    def close(self) -> Dict[str, Any]:
+        """The max and sum saved and the row written (after every frame:
+        the saver keeps the order). The row."""
+        win = self.window
+        top_folder = self.gate.picked_folder()
+        span = ((win.t_stop - win.t) if win.t_stop is not None else None)
+        row: Dict[str, Any] = {
+            "pick": win.number, "camera": win.camera, "kind": "window",
+            "received": _stamp(win.wall), "message": win.message,
+            "unit": win.unit, "before_asked": _num(win.want_before),
+            "before_got": win.before_got,
+            "after_asked": _num(win.want_after), "after_got": win.after_got,
+            "between_got": win.between_got,
+            "stop_message": win.stop_message,
+            "stopped": _stamp(win.stop_wall) if win.stop_wall else "",
+            "window_s": f"{span:.3f}" if span is not None else "",
+            "frames_lost": win.lost,
+            "first_frame": self.first, "last_frame": self.last,
+            "frames_saved": self.frames_saved, "max_file": "",
+            "sum_file": "", "sum_type": "", "folder": "",
+            "status": win.status, "note": ""}
+        notes = list(self.notes)
+        if win.lost:
+            notes.append(f"{win.lost} frames not saved: the disk was more "
+                         f"than the memory limit behind")
+        if top_folder is None:
+            row["status"] = "not saved: the run has no folder"
+            return row
+        if not self.seen:
+            row["status"] = "nothing to save: no frames came in the window"
+            _append_row(top_folder / PICKS_CSV, row)
+            return row
+        folder = self._make_folder()
+        row["folder"] = folder.name if folder is not None else ""
+        if self.stacker.skipped:
+            notes.append(f"{self.stacker.skipped} frames of another size or "
+                         f"type were left out of max and sum")
+        top, total = self.stacker.result()
+        if folder is not None:
+            _save_stacks(folder, top, total, row, notes)
+        self.stacker = Stacker(False, False)     # let the arrays go
+        row["note"] = "; ".join(notes)
+        _append_row(top_folder / PICKS_CSV, row)
+        return row
 
 
 def _index(frame: Any) -> Any:
@@ -873,13 +1307,22 @@ class Saver:
         self.busy = False
         self.last_error = ""
 
-    def put(self, gate: BufferGate, pick: Pick) -> None:
+    def _ensure(self) -> None:
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(
                     target=self._run, daemon=True, name="buffer-pick-saver")
                 self._thread.start()
+
+    def put(self, gate: BufferGate, pick: Pick) -> None:
+        self._ensure()
         self._queue.put((gate, pick))
+
+    def put_call(self, fn: Callable[[], Any]) -> None:
+        """`fn()` on the saver's thread, in turn with the picks (a window's
+        frame, or its end: a dict it gives back is a saved row)."""
+        self._ensure()
+        self._queue.put(("call", fn))
 
     @property
     def pending(self) -> int:
@@ -904,6 +1347,19 @@ class Saver:
                 continue
             if item is None:
                 return
+            if item[0] == "call":
+                self.busy = True
+                try:
+                    row = item[1]()
+                    if isinstance(row, dict):
+                        self.rows.append(row)
+                        self.saved += 1
+                except Exception as exc:                  # noqa: BLE001
+                    self.failed += 1
+                    self.last_error = f"window: {exc}"
+                finally:
+                    self.busy = False
+                continue
             gate, pick = item
             self.busy = True
             try:
@@ -928,7 +1384,11 @@ def rows_text(rows: List[Mapping[str, Any]]) -> str:
     out = io.StringIO()
     for row in rows:
         got = f"{row.get('before_got', '?')}+{row.get('after_got', '?')}"
-        out.write(f"pick {row.get('pick')} ({row.get('camera')}): {got} "
+        if row.get("kind") == "window":
+            got = (f"{row.get('before_got', 0)}+{row.get('between_got', 0)}"
+                   f"+{row.get('after_got', 0)}")
+        what = "window" if row.get("kind") == "window" else "pick"
+        out.write(f"{what} {row.get('pick')} ({row.get('camera')}): {got} "
                   f"frames, {row.get('status', '')}"
                   f"{' - ' + row['note'] if row.get('note') else ''}\n")
     return out.getvalue()

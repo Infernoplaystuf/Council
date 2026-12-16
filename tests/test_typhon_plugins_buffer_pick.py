@@ -771,3 +771,487 @@ def test_an_unticked_camera_in_a_real_run_saves_no_picks(ui, monkeypatch,
     finally:
         frame_camera.disconnect()
         strip.switch(BP, False)
+
+
+# ======================================================================
+# Start to stop (Andy, 15 December 2026: "it can be either two different
+# serial messages or a hardware line going high and then low")
+# ======================================================================
+def window_gate(clock, tmp_path, saver=None, **values):
+    settings = core.PickSettings.from_values({
+        "port": core.SIMULATED_PORT, "enabled": True,
+        "mode": core.MODE_WINDOW, **values})
+    saver = saver if saver is not None else core.Saver()
+    gate = core.BufferGate("cam1", Books(), "run1", tmp_path, settings,
+                           saver, clock=clock)
+    return gate, saver
+
+
+def picks_rows(tmp_path, run="run1"):
+    with open(tmp_path / f"{run}_picked" / core.PICKS_CSV,
+              encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_start_and_stop_messages_open_and_close_a_window():
+    s = core.PickSettings(mode=core.MODE_WINDOW, start_text="Start",
+                          stop_text="STOP")
+    assert core.window_action(s, "layer 3 START", False) == core.OPEN
+    assert core.window_action(s, "layer 3 start", True) == ""
+    assert core.window_action(s, "stop", True) == core.CLOSE
+    assert core.window_action(s, "stop", False) == ""
+    assert core.window_action(s, "hello", False) == ""
+    same = core.PickSettings(mode=core.MODE_WINDOW, start_text="GO",
+                             stop_text="GO")
+    assert core.window_action(same, "GO", False) == core.OPEN
+    assert core.window_action(same, "GO", True) == core.CLOSE
+
+
+def test_window_settings_and_their_problems():
+    s = core.PickSettings(port="COM3", mode=core.MODE_WINDOW)
+    assert s.problem() == "" and s.window and s.uses_serial
+    assert "start text" in core.PickSettings(
+        port="COM3", mode=core.MODE_WINDOW, stop_text="").problem()
+    line = core.PickSettings(mode=core.MODE_WINDOW,
+                             window_from=core.FROM_LINE, line="Line3")
+    assert line.from_line and not line.uses_serial
+    assert line.problem() == "", "a line window needs no serial port"
+    assert "input line" in core.PickSettings(
+        mode=core.MODE_WINDOW, window_from=core.FROM_LINE,
+        line="").problem()
+    again = core.PickSettings.from_values(line.values())
+    assert again == line
+    junk = core.PickSettings.from_values({"mode": "x", "window_from": "y",
+                                          "line_active": "z"})
+    assert (junk.mode, junk.window_from, junk.line_active) == (
+        core.MODE_AROUND, core.FROM_SERIAL, core.LINE_HIGH)
+    assert "Line3" in line.words() and "high to low" in line.words()
+    assert core.PickSettings(mode=core.MODE_WINDOW).simulated_texts() == (
+        "START", "STOP")
+
+
+def test_the_simulated_port_sends_start_and_stop_in_turn():
+    clock = Clock()
+    port = core.SimulatedPort(1.0, ["START", "STOP"], b"\n", clock=clock)
+    port.timeout = 0.0
+    clock.t += 1.5
+    assert port.read(64) == b"START\n"
+    clock.t += 1.5
+    assert port.read(64) == b"STOP\n"
+    assert port.send_next() == "START" and port.read(64) == b"START\n"
+
+
+def test_a_window_saves_every_frame_from_start_to_stop(tmp_path):
+    clock = Clock()
+    gate, saver = window_gate(clock, tmp_path, pad_before=2, pad_after=2)
+    for i in range(1, 4):                     # 1-3 before the start
+        clock.t += 0.01
+        gate.tag(frame(i, value=i * 10))
+    win = gate.open_window(1, "START")
+    for i in range(4, 9):                     # 4-8 in the window
+        clock.t += 0.01
+        gate.tag(frame(i, value=i * 10))
+    gate.close_window("STOP")
+    for i in range(9, 13):                    # 9, 10 after; 11, 12 not
+        clock.t += 0.01
+        gate.tag(frame(i, value=i * 10))
+    assert saver.wait(10.0)
+    folder = tmp_path / "run1_picked" / "window_0001"
+    names = sorted(p.name for p in folder.iterdir())
+    assert names == sorted([f"frame_{i}.png" for i in range(2, 11)]
+                           + ["max.png", "sum.tif", "sum_preview.png"])
+    assert (png_array((folder / "max.png").read_bytes()) == 100).all()
+    _, bits, _, data = core.read_tiff((folder / "sum.tif").read_bytes())
+    assert bits == 32
+    assert set(np.frombuffer(data, "<u4").tolist()) == {
+        sum(i * 10 for i in range(2, 11))}
+    (row,) = picks_rows(tmp_path)
+    assert row["kind"] == "window" and row["message"] == "START"
+    assert row["stop_message"] == "STOP" and row["status"] == "ok"
+    assert (row["before_got"], row["between_got"], row["after_got"]) == (
+        "2", "5", "2")
+    assert (row["first_frame"], row["last_frame"]) == ("2", "10")
+    assert row["frames_saved"] == "9" and row["frames_lost"] == "0"
+    assert float(row["window_s"]) == pytest.approx(0.05)
+    assert win.done and gate.windows_open == 0
+
+
+def test_a_window_with_nothing_after_the_stop_is_saved_at_once(tmp_path):
+    clock = Clock()
+    gate, saver = window_gate(clock, tmp_path, save_frames=False)
+    gate.open_window(1, "START")
+    feed(gate, clock, 1, 3)
+    gate.close_window("STOP")
+    assert saver.wait(10.0)
+    names = sorted(p.name for p in
+                   (tmp_path / "run1_picked" / "window_0001").iterdir())
+    assert names == ["max.png", "sum.tif", "sum_preview.png"]
+    assert picks_rows(tmp_path)[0]["between_got"] == "3"
+
+
+def test_seconds_after_the_stop_finish_on_time(tmp_path):
+    clock = Clock()
+    gate, saver = window_gate(clock, tmp_path, unit=core.UNIT_SECONDS,
+                              pad_after=0.5)
+    gate.open_window(1, "START")
+    feed(gate, clock, 1, 2)
+    gate.close_window("STOP")
+    feed(gate, clock, 3, 4)                   # 0.02 s after: kept
+    assert gate.expire() == 0
+    clock.t += 1.0                            # no frame comes
+    assert gate.expire() == 1
+    assert saver.wait(10.0)
+    assert picks_rows(tmp_path)[0]["after_got"] == "2"
+
+
+def test_a_window_with_no_stop_is_saved_at_the_end_of_the_run(tmp_path):
+    clock = Clock()
+    gate, saver = window_gate(clock, tmp_path)
+    gate.open_window(1, "START")
+    feed(gate, clock, 1, 4)
+    assert gate.close("the run ended") == 1
+    assert saver.wait(10.0)
+    (row,) = picks_rows(tmp_path)
+    assert row["status"] == "no stop came: the run ended"
+    assert row["between_got"] == "4" and row["stop_message"] == ""
+
+
+def test_window_frames_never_stack_up_past_the_memory_limit(tmp_path):
+    class Stuck:
+        """A saver that never gets round to writing."""
+
+        def __init__(self):
+            self.calls = []
+
+        def put_call(self, fn):
+            self.calls.append(fn)
+
+    clock = Clock()
+    gate, saver = window_gate(clock, tmp_path, saver=Stuck(),
+                              memory_gb=0.05)
+    win = gate.open_window(1, "START")
+    for i in range(1, 11):                    # 10 MB each, limit ~53 MB
+        clock.t += 0.01
+        image = np.zeros((2500, 2000), np.uint16)
+        gate.tag(SimpleNamespace(image=image, index=i, meta={}))
+    assert win.between_got == 5 and win.lost == 5
+    for fn in list(saver.calls):              # the disk catches up
+        fn()
+    clock.t += 0.01
+    gate.tag(SimpleNamespace(image=np.zeros((2500, 2000), np.uint16),
+                             index=11, meta={}))
+    assert win.between_got == 6
+
+
+def test_stack_and_stacker_agree():
+    images = [np.array([[1, 9], [3, 4]], np.uint16),
+              np.array([[5, 2], [7, 0]], np.uint16)]
+    top, total, used, skipped = core.stack(images, True, True)
+    stacker = core.Stacker(True, True)
+    for image in images:
+        stacker.add(image)
+    top2, total2 = stacker.result()
+    assert (top == top2).all() and (total == total2).all()
+    assert top.tolist() == [[5, 9], [7, 4]] and used == 2 and not skipped
+
+
+def serial_window_plugin(tmp_path, **values):
+    plugin = BufferPickPlugin()
+    said = []
+    ctx = SimpleNamespace(settings=lambda: {}, save_settings=lambda v: None,
+                          say=said.append, cameras=lambda: {})
+    plugin.activate(ctx)
+    plugin.update_settings({"port": core.SIMULATED_PORT, "enabled": True,
+                            "simulated_every_s": 3600,
+                            "mode": core.MODE_WINDOW, **values})
+    return plugin
+
+
+def wait_for(test, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not test() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return test()
+
+
+def test_the_plugin_opens_and_closes_windows_on_serial_messages(tmp_path):
+    plugin = serial_window_plugin(tmp_path, start_text="BEGIN",
+                                  stop_text="END")
+    try:
+        gate, _ = gate_wraps.wrap("cam1", Books(), "runW", tmp_path, 30.0)
+        plan = api.RunPlan(base="runW", cameras={
+            "cam1": api.RunCamera(name="cam1", kind="frame", capture={
+                "mode": api.MODE_SNAPSHOT})})
+        assert plugin.check_start(plan) == ""
+        plugin.on_run_started(api.RunInfo(run="runW",
+                                          folders={"cam1": tmp_path}))
+        gate.tag(frame(1))                    # before: not saved
+        plugin.send_test("layer 7 BEGIN")
+        assert wait_for(lambda: plugin.window == 1)
+        for i in range(2, 6):
+            gate.tag(frame(i))
+        plugin.send_test("hello")             # neither: ignored
+        plugin.send_test("layer 7 END")
+        assert wait_for(lambda: plugin.window == 0)
+        gate.tag(frame(6))                    # after: not saved
+        out = plugin.on_run_finished(api.RunInfo(run="runW",
+                                                 folders={"cam1": tmp_path}))
+        assert plugin.saver.wait(5.0)
+        assert out["windows"] == 1 and out["messages"] == 3
+        names = sorted(p.name for p in
+                       (tmp_path / "runW_picked" / "window_0001").iterdir())
+        assert [n for n in names if n.startswith("frame_")] == [
+            "frame_2.png", "frame_3.png", "frame_4.png", "frame_5.png"]
+        log = "\n".join(plugin.log)
+        assert "'layer 7 BEGIN' -> window 1 started" in log
+        assert "'layer 7 END' -> window 1 stopped" in log
+        assert "'hello'\n" in log + "\n"
+    finally:
+        plugin.deactivate()
+
+
+def test_start_now_and_stop_now(tmp_path):
+    plugin = serial_window_plugin(tmp_path)
+    try:
+        assert "no run is buffering" in plugin.window_now(True)
+        gate, _ = gate_wraps.wrap("cam1", Books(), "runB", tmp_path, 30.0)
+        plan = api.RunPlan(base="runB", cameras={
+            "cam1": api.RunCamera(name="cam1", kind="frame", capture={
+                "mode": api.MODE_SNAPSHOT})})
+        assert plugin.check_start(plan) == ""
+        plugin.on_run_started(api.RunInfo(run="runB",
+                                          folders={"cam1": tmp_path}))
+        assert plugin.window_now(False) == "no window is open"
+        assert plugin.window_now(True) == "window 1 started"
+        assert plugin.window_now(True) == "a window is open already"
+        feed(gate, Clock(), 1, 3)
+        assert plugin.window_now(False) == "window 1 stopped"
+        plugin.on_run_finished(api.RunInfo(run="runB",
+                                           folders={"cam1": tmp_path}))
+        assert plugin.saver.wait(5.0)
+        assert picks_rows(tmp_path, "runB")[0]["between_got"] == "3"
+    finally:
+        plugin.deactivate()
+
+
+class FakeLines:
+    """A Basler's hardware_trigger facet, as far as lines go."""
+
+    def __init__(self, level=False, lines=("Line1", "Line3")):
+        self.level = level
+        self._lines = tuple(lines)
+        self.watching = None
+
+    def can_watch(self):
+        return True
+
+    def lines(self):
+        return self._lines
+
+    def states(self, lines=()):
+        return {l: self.level for l in (lines or self._lines)}
+
+    def watch(self, lines, fire, edge="RisingEdge"):
+        self.watching = SimpleNamespace(lines=tuple(lines), fire=fire,
+                                        edge=edge, note="", error="",
+                                        stopped=False)
+        self.watching.stop = lambda: setattr(self.watching, "stopped", True)
+        return self.watching
+
+    def go(self, level):
+        """The line changes: one edge."""
+        self.level = level
+        self.watching.fire(self.watching.lines[0])
+
+
+def line_plugin(tmp_path, hardware, **values):
+    plugin = BufferPickPlugin()
+    handles = {"cam1": SimpleNamespace(kind="frame", connected=True,
+                                       facet=lambda n: hardware
+                                       if n == "hardware_trigger" else None)}
+    plugin.activate(SimpleNamespace(settings=lambda: {},
+                                    save_settings=lambda v: None,
+                                    say=lambda t: None,
+                                    cameras=lambda: handles))
+    plugin.update_settings({"enabled": True, "mode": core.MODE_WINDOW,
+                            "window_from": core.FROM_LINE, "line": "Line3",
+                            **values})
+    return plugin
+
+
+def line_run(plugin, tmp_path, run="runL"):
+    gate, _ = gate_wraps.wrap("cam1", Books(), run, tmp_path, 30.0)
+    plan = api.RunPlan(base=run, cameras={
+        "cam1": api.RunCamera(name="cam1", kind="frame", capture={
+            "mode": api.MODE_SNAPSHOT})})
+    assert plugin.check_start(plan) == ""
+    plugin.on_run_started(api.RunInfo(run=run, folders={"cam1": tmp_path}))
+    return gate
+
+
+def test_a_line_going_high_then_low_makes_a_window(tmp_path):
+    hardware = FakeLines(level=False)
+    plugin = line_plugin(tmp_path, hardware)
+    try:
+        gate = line_run(plugin, tmp_path)
+        assert plugin.listener is None, "no serial port in a line window"
+        assert hardware.watching.lines == ("Line3",)
+        assert hardware.watching.edge == "AnyEdge"
+        gate.tag(frame(1))
+        hardware.go(True)
+        assert plugin.window == 1
+        for i in range(2, 5):
+            gate.tag(frame(i))
+        hardware.go(False)
+        assert plugin.window == 0
+        gate.tag(frame(5))
+        hardware.go(True)
+        gate.tag(frame(6))
+        hardware.go(False)
+        out = plugin.on_run_finished(api.RunInfo(run="runL",
+                                                 folders={"cam1": tmp_path}))
+        assert plugin.saver.wait(5.0)
+        assert out["windows"] == 2 and out["line_edges"] == 4
+        assert hardware.watching.stopped
+        rows = picks_rows(tmp_path, "runL")
+        assert [r["between_got"] for r in rows] == ["3", "1"]
+        assert rows[0]["message"] == "Line3 high"
+        assert rows[0]["stop_message"] == "Line3 low"
+    finally:
+        plugin.deactivate()
+
+
+def test_a_line_already_on_at_start_opens_a_window(tmp_path):
+    hardware = FakeLines(level=True)
+    plugin = line_plugin(tmp_path, hardware)
+    try:
+        line_run(plugin, tmp_path)
+        assert plugin.window == 1
+        hardware.go(False)
+        assert plugin.window == 0
+    finally:
+        plugin.deactivate()
+
+
+def test_active_low_opens_when_the_line_goes_low(tmp_path):
+    hardware = FakeLines(level=True)
+    plugin = line_plugin(tmp_path, hardware, line_active=core.LINE_LOW)
+    try:
+        line_run(plugin, tmp_path)
+        assert plugin.window == 0
+        hardware.go(False)
+        assert plugin.window == 1
+        hardware.go(True)
+        assert plugin.window == 0
+    finally:
+        plugin.deactivate()
+
+
+def test_the_window_is_put_right_from_the_lines_level(tmp_path):
+    hardware = FakeLines(level=False)
+    plugin = line_plugin(tmp_path, hardware)
+    try:
+        line_run(plugin, tmp_path)
+        plugin._tick_stop.set()               # the test reads it itself
+        hardware.go(True)
+        assert plugin.window == 1
+        hardware.level = False                # the low edge went unseen
+        from typhon_plugins.buffer_pick import plugin as bp_plugin
+        for _ in range(bp_plugin.RESYNC_CHECKS):
+            plugin._resync()
+        assert plugin.window == 0
+        assert "window put right" in "\n".join(plugin.log)
+    finally:
+        plugin.deactivate()
+
+
+def test_start_is_refused_for_a_line_the_camera_lacks(tmp_path):
+    hardware = FakeLines(lines=("Line1", "Line2"))
+    plugin = line_plugin(tmp_path, hardware)
+    plan = api.RunPlan(base="r", cameras={
+        "cam1": api.RunCamera(name="cam1", kind="frame",
+                              capture={"mode": api.MODE_SNAPSHOT})})
+    try:
+        assert "no input line Line3" in plugin.check_start(plan)
+        plugin.update_settings({"line_camera": "cam9"})
+        assert "cannot be watched" in plugin.check_start(plan)
+    finally:
+        plugin.deactivate()
+
+
+def test_the_window_settings_in_the_window(qapp):
+    from typhon_plugins.buffer_pick.panel import BufferPickPanel
+    hardware = FakeLines()
+    plugin = line_plugin(None, hardware)
+    plugin.update_settings({"mode": core.MODE_AROUND})
+    panel = BufferPickPanel(plugin)
+    try:
+        assert panel.pick_button.isVisibleTo(panel)
+        assert not panel.start_button.isVisibleTo(panel)
+        panel.mode_box.setCurrentText(core.MODE_WINDOW)
+        assert plugin.settings.window
+        assert panel.start_button.isVisibleTo(panel)
+        assert not panel.pick_button.isVisibleTo(panel)
+        assert not panel.port_group.isVisibleTo(panel), \
+            "a line window uses no serial port"
+        panel.from_box.setCurrentText(core.FROM_SERIAL)
+        assert panel.port_group.isVisibleTo(panel)
+        assert panel.values()["window_from"] == core.FROM_SERIAL
+        panel.from_box.setCurrentText(core.FROM_LINE)
+        panel.line_camera_box.setCurrentText("cam1")
+        assert [panel.line_box.itemText(i) for i in
+                range(panel.line_box.count())] == ["Line1", "Line3"]
+        assert panel.line_box.currentText() == "Line3"
+    finally:
+        panel.timer.stop()
+        panel.deleteLater()
+        plugin.deactivate()
+
+
+def test_a_real_run_saves_a_start_to_stop_window(ui, monkeypatch, tmp_path):
+    import frame_camera
+    from council_core import triggered as tg
+    from tests.sim_cameras import simulated_row, without_camera_sdks
+
+    without_camera_sdks(monkeypatch)
+    monkeypatch.delenv("COUNCIL_SIM_CAMERAS", raising=False)
+    strip = ui._plugin_strip
+    strip.switch(BP, True)
+    try:
+        strip.buttons[BP].click()
+        panel = strip.windows[BP].inner
+        panel.port_box.setCurrentText(core.SIMULATED_PORT)
+        panel.enabled_box.setChecked(True)
+        panel.sim_every.setValue(3600.0)
+        plugin = panel.plugin
+        plugin.update_settings({"cameras": ""})    # every camera buffered
+        panel.mode_box.setCurrentText(core.MODE_WINDOW)
+        panel.from_box.setCurrentText(core.FROM_SERIAL)
+        assert plugin.settings.window and plugin.settings.problem() == ""
+        rows = frame_camera.list_cameras()["rows"]
+        frame_camera.connect(simulated_row(rows, "frame"))
+        for key, value in ((tg.MODE_KEY, tg.MODE_SNAPSHOT),
+                           (tg.SOURCE_KEY, tg.SOFTWARE)):
+            assert frame_camera.set_camera_setting(key, value)["ok"]
+        folder = tmp_path / "frames"
+        said = frame_camera.start(str(folder))
+        assert pump(10.0, until=lambda: plugin.listener is not None and
+                    bool(plugin.gates)), said
+        assert plugin.send_test() == "sent"           # START
+        assert pump(10.0, until=lambda: plugin.window == 1)
+        gate = next(iter(plugin.gates.values()))
+        seen = gate.frames_seen
+        assert pump(10.0, until=lambda: gate.frames_seen >= seen + 4)
+        assert plugin.send_test() == "sent"           # STOP
+        assert pump(10.0, until=lambda: plugin.window == 0)
+        assert pump(10.0, until=lambda: plugin.saver.saved >= 1)
+        frame_camera.stop()
+        assert plugin.saver.wait(10.0)
+        window = next(folder.rglob("*_picked")) / "window_0001"
+        frames = sorted(window.glob("frame_*.png"))
+        assert len(frames) >= 4, sorted(p.name for p in window.iterdir())
+        assert (window / "max.png").exists() and (window / "sum.tif").exists()
+    finally:
+        panel.plugin.update_settings({"mode": core.MODE_AROUND})
+        frame_camera.disconnect()
+        strip.switch(BP, False)
