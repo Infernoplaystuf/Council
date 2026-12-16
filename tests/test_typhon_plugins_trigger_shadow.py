@@ -373,3 +373,27 @@ def test_a_right_serial_plugin_passes_the_check_with_no_port_here(tmp_path):
     assert got.ok, got.output
     assert "SKIP  its script for 3 s" in got.output
     assert "refuses the default settings on this PC" in got.output
+
+
+# -- a reply cut off before its closing fence ------------------------------
+def test_a_reply_cut_off_in_its_main_block_keeps_the_code_before_it():
+    """Granite 4.2 8B wrote a right look() for the motion script, then
+    thought aloud in comments under __main__ until its reply ran out, so
+    the closing ``` never came (bench run, 16 December 2026)."""
+    right = text("basler_motion", "reference.py").split(
+        'if __name__ == "__main__":')[0].rstrip()
+    reply = ("Here it is:\n```python\n" + right +
+             '\n\nif __name__ == "__main__":\n    import numpy as np\n'
+             "    # We'll call look() on a few pictures and see whether\n"
+             "    for k in range(3):\n        pic = np.zeros((240, 320), np.ui")
+    code, why = pm.code_from_reply(reply)
+    assert why == ""
+    assert "def look" in code and "pic = np.zeros" not in code
+    assert compare("basler_motion", code).ok
+
+
+def test_a_reply_with_no_function_is_still_no_code():
+    assert pm.code_from_reply("```python\nimport os\nx = (")[1] == \
+        "the reply holds no ```python block"
+    assert pm.code_from_reply("I cannot do that.")[1] == \
+        "the reply holds no ```python block"

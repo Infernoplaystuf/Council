@@ -218,7 +218,9 @@ the camera and fires it. It has, at its top level:
        PICTURE_SIZE pixels on its longest side) at most PICTURE_RATE times
        a second. Return True (or a short note) to fire, None / False not.
        Keep it fast. Then also set PICTURE_SIZE = 320 and PICTURE_RATE = 10
-       (or what the script needs) and put "numpy" in NEEDS.
+       (or what the script needs) and put "numpy" in NEEDS. Keep what it
+       remembers between pictures (a background, the last trigger time)
+       in a module-level dict: STATE = {"background": None, "last": 0.0}.
    Write look() ONLY when the original decided from its pictures; a timer
    or an outside signal needs watch() alone.
 8. NEVER open, configure or trigger the camera (pypylon, Metavision,
@@ -233,7 +235,10 @@ the camera and fires it. It has, at its top level:
 10. Keep the original decisions (thresholds, debouncing, counting)
     exactly; only move them into this shape.
 11. Keep an  if __name__ == "__main__":  block that runs watch() with the
-    defaults and a fire that prints, so it still runs on its own.'''
+    defaults and a fire that prints, so it still runs on its own (for
+    look(): a few lines calling it on a numpy array). Keep it under 10
+    lines, and write no comments that think aloud: the reply is cut off
+    if it runs long.'''
 
 TRIGGER_BEFORE = '''import serial, time
 from pypylon import pylon
@@ -363,7 +368,38 @@ def code_from_reply(reply: str, before: str = "") -> Tuple[str, str]:
         return max(good, key=len).rstrip() + "\n", ""
     if blocks:
         return max(blocks, key=len), "the code in the reply is not valid Python"
+    cut = _cut_off(reply)
+    if cut:
+        return cut, ""
     return "", "the reply holds no ```python block"
+
+
+_OPEN_FENCE = re.compile(r"```[ \t]*(?:python|py)[ \t]*\n", re.I)
+
+
+def _cut_off(reply: str) -> str:
+    """The code of a reply cut off before its closing ``` (a small model
+    that rambled until its reply length ran out), kept to the longest
+    start of it that parses as Python; '' when there is none worth
+    keeping. A cut-off __main__ block is dropped with what follows."""
+    found = list(_OPEN_FENCE.finditer(reply))
+    if not found:
+        return ""
+    lines = reply[found[-1].end():].splitlines()
+    for end in range(len(lines), 0, -1):
+        code = "\n".join(lines[:end]).rstrip()
+        if not code:
+            break
+        # A cut line or an unfinished block stops it parsing; so does a
+        # trailing  if ...:  with no body yet.
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            continue
+        if any(isinstance(n, ast.FunctionDef) for n in tree.body):
+            return code + "\n"
+        return ""
+    return ""
 
 
 # ======================================================================
