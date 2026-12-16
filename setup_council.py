@@ -529,14 +529,14 @@ _TORCH_INDEX = {
     "cpu":   "https://download.pytorch.org/whl/cpu",
     "cu121": "https://download.pytorch.org/whl/cu121",
     "cu124": "https://download.pytorch.org/whl/cu124",
-    "cu128": "https://download.pytorch.org/whl/nightly/cu128",
+    "cu128": "https://download.pytorch.org/whl/cu128",   # stable since torch 2.7
 }
 
 _LLAMA_CPP_INDEX = {
-    "cpu":   None,  # plain PyPI wheel
+    "cpu":   "https://abetlen.github.io/llama-cpp-python/whl/cpu",
     "cu121": "https://abetlen.github.io/llama-cpp-python/whl/cu121",
     "cu124": "https://abetlen.github.io/llama-cpp-python/whl/cu124",
-    "cu128": "https://abetlen.github.io/llama-cpp-python/whl/cu124",  # nightly torch, cu124 llama-cpp
+    "cu128": "https://abetlen.github.io/llama-cpp-python/whl/cu124",  # cu128 torch, cu124 llama-cpp
 }
 
 
@@ -588,10 +588,9 @@ def execute_plan(plan: dict, conda: Path, *, only_plan: bool = False) -> bool:
         print(f"  pip install torch --index-url {_TORCH_INDEX[cuda_tier]}")
         url = _LLAMA_CPP_INDEX[cuda_tier]
         if url:
-            print(f"  pip install llama-cpp-python --extra-index-url {url} "
+            print(f"  pip install llama-cpp-python --only-binary "
+                  f"llama-cpp-python --extra-index-url {url} "
                   "--force-reinstall --no-cache-dir")
-        else:
-            print("  pip install llama-cpp-python")
         print("  pip install -r requirements.txt")
         return True
 
@@ -651,8 +650,6 @@ def execute_plan(plan: dict, conda: Path, *, only_plan: bool = False) -> bool:
         torch_args = [str(conda), "run", "--no-capture-output", "-n", env_name,
                        "pip", "install", "torch", "torchvision", "torchaudio",
                        "--index-url", torch_idx]
-        if cuda_tier == "cu128":
-            torch_args.insert(torch_args.index("torch"), "--pre")
         if not step_run(
             f"install torch ({cuda_tier})",
             torch_args,
@@ -675,7 +672,12 @@ def execute_plan(plan: dict, conda: Path, *, only_plan: bool = False) -> bool:
                   "already importable inside the env")
     else:
         lcp_args = [str(conda), "run", "--no-capture-output", "-n", env_name,
-                     "pip", "install", "llama-cpp-python"]
+                     "pip", "install", "llama-cpp-python",
+                     # A prebuilt wheel only. PyPI has only the source for
+                     # llama-cpp-python, which pip would try to compile (and
+                     # fail without Visual Studio's C++ tools); with this pip
+                     # takes the newest wheel on the index below instead.
+                     "--only-binary", "llama-cpp-python"]
         lcp_idx = _LLAMA_CPP_INDEX[cuda_tier]
         if lcp_idx:
             lcp_args += ["--extra-index-url", lcp_idx,
