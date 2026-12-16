@@ -360,3 +360,278 @@ def test_layout_g_filmstrip_follows_and_moves_the_slider(ui, tmp_path):
     assert [c.index for c in film.cells if c.isChecked()] == [wanted]
     layouts.choose("classic", save=False)
     assert layouts._film is None
+
+
+# ======================================================================
+# Round 3 (Andy, 16 December 2026): layouts that hold any number of
+# plugins — I launcher grid, J Ctrl+K palette, L dock tabs, O chips per
+# camera, S card stack, and E / G with pinned plugins and a Plugins tab.
+# ======================================================================
+from council_qt.widgets import typhon_plugin_hub as hubmod
+
+MORE = ("typhon.plc", "typhon.send_trigger", "typhon.buffer_pick",
+        "typhon.homography", "typhon.evk_view", "typhon.event_analysis",
+        "typhon.layer_defects", "typhon.cxp_layers", "typhon.evk_layers")
+PLUGIN_LAYOUTS = ("rail", "film", "launcher", "palette", "docktabs",
+                  "chips", "cards")
+
+
+@pytest.fixture
+def many(ui):
+    """The window with most built-in feature plugins switched on (put
+    back off after)."""
+    strip = ui._plugin_strip
+    was = set(strip.shown())
+    for pid in MORE:
+        strip.switch(pid, True)
+    pump(0.1)
+    yield ui
+    for pid in MORE:
+        if pid not in was:
+            strip.switch(pid, False)
+
+
+def _panels_home(strip):
+    """Every built plugin window holds its own panel again."""
+    return all(win.inner is not None and win.inner.parentWidget() is win
+               for win in strip.windows.values())
+
+
+def test_the_plugin_layouts_are_in_the_dropdown():
+    for key in PLUGIN_LAYOUTS:
+        assert key in tl.KEYS and key in tl.DARK_LAYOUTS
+
+
+@pytest.mark.parametrize("key", PLUGIN_LAYOUTS)
+def test_plugin_layouts_hide_the_strip_buttons_and_classic_shows_them(
+        many, key):
+    ui = many
+    strip = ui._plugin_strip
+    assert strip.buttons and all(b.isVisible() for b in strip.buttons.values())
+    host = strip.host
+    layouts = ui._typhon_layouts
+    layouts.choose(key, save=False)
+    pump(0.1)
+    assert not any(b.isVisible() for b in strip.buttons.values())
+    assert strip.plugins_button.isVisible()          # Plugins… stays
+    assert host.show_panel_fn == layouts.hub.open
+    layouts.choose("classic", save=False)
+    pump(0.1)
+    assert all(b.isVisible() for b in strip.buttons.values())
+    assert host.show_panel_fn == strip.open
+    assert layouts.hub.borrowed() == [] and _panels_home(strip)
+
+
+def test_kinds_and_fits_for_plugins_typhon_does_not_know():
+    class M:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+    mine = hubmod.describe("x.a", M(name="Spatter count", builtin=False))
+    assert mine.group == "My plugins"
+    src = hubmod.describe("x.b", M(name="GPIO", kind="source"))
+    assert src.group == "Triggers"
+    lens = hubmod.describe("x.c", M(name="Lens fix",
+                                    description="Undistort. Lens model"))
+    assert lens.group == "Correct"
+    ev = hubmod.describe("x.d", M(name="Odd one", needs=("events",)))
+    assert ev.group == "Other" and ev.fits == "event"
+    assert hubmod.describe("typhon.evk_view", None).fits == "event"
+    assert hubmod.matches(lens, "lens fix") and not hubmod.matches(lens, "plc")
+
+
+def test_the_layout_file_keeps_pins_beside_the_choice(tmp_path):
+    setup = tmp_path / "camera_setup.json"
+    store = tl._Store(setup)
+    store.put("pinned", ["a", "b"])
+    tl.save_choice(setup, "launcher")
+    doc = json.loads((tmp_path / tl.STORE_FILE).read_text(encoding="utf-8"))
+    assert doc == {"pinned": ["a", "b"], "layout": "launcher"}
+    assert tl._Store(setup).get("pinned") == ["a", "b"]
+    assert tl.load_choice(setup) == "launcher"
+
+
+def test_layout_i_grid_searches_pins_and_opens(many):
+    ui = many
+    layouts = ui._typhon_layouts
+    layouts.choose("launcher", save=True)
+    pump(0.1)
+    grid, button = layouts._launcher
+    grid.open_at(button)
+    pump(0.1)
+    every = {t.pid for t in grid.tiles}
+    assert set(ui._plugin_strip.shown()) == every
+    grid.search.setText("homography")
+    pump(0.05)
+    assert [t.pid for t in grid.tiles] == ["typhon.homography"]
+    grid._star("typhon.homography")                  # pin it
+    pump(0.05)
+    assert "typhon.homography" in layouts.hub.pinned()
+    bar = ui.findChild(QWidget, "tyPinned")
+    names = [b.text() for b in bar.findChildren(QPushButton)]
+    assert "Basler homography" in names
+    store = json.loads((ui._typhon_layouts.setup_path.parent
+                        / tl.STORE_FILE).read_text(encoding="utf-8"))
+    assert "typhon.homography" in store["pinned"]
+    grid._picked("typhon.homography")                # opens its window
+    pump(0.1)
+    assert ui._plugin_strip.windows["typhon.homography"].isVisible()
+    ui._plugin_strip.windows["typhon.homography"].hide()
+
+
+def test_layout_j_palette_finds_plugins_actions_and_layouts(many):
+    ui = many
+    layouts = ui._typhon_layouts
+    layouts.choose("palette", save=False)
+    pump(0.1)
+    palette, find, _key = layouts._palette
+    palette.open_at(find)
+    palette.search.setText("plc")
+    pump(0.05)
+    assert [c.text for c in palette.shown] == ["PLC trigger (Do-More)"]
+    palette.search.setText("region")
+    pump(0.05)
+    texts = [c.text for c in palette.shown]
+    assert "Draw a region" in texts and "Show region" in texts
+    palette.search.setText("plc")
+    pump(0.05)
+    palette.run_current()
+    pump(0.1)
+    assert ui._plugin_strip.windows["typhon.plc"].isVisible()
+    ui._plugin_strip.windows["typhon.plc"].hide()
+    assert layouts.store.get("recent")[0] == "PLC trigger (Do-More)"
+    palette.search.setText("layout dock tabs")
+    pump(0.05)
+    palette.run_current()
+    pump(0.2)
+    assert layouts.current == "docktabs"
+
+
+def test_layout_l_docks_panels_as_tabs_and_gives_them_back(many):
+    ui = many
+    strip = ui._plugin_strip
+    layouts = ui._typhon_layouts
+    layouts.choose("docktabs", save=False)
+    pump(0.1)
+    dock = layouts._dock
+    first = dock.count()
+    assert layouts._dock_open("typhon.homography")
+    assert dock.count() == first + 1
+    panel = strip.windows["typhon.homography"].inner
+    assert ui.isAncestorOf(panel) and panel.isVisible()
+    assert not strip.windows["typhon.homography"].isVisible()
+    # Asked to show (a plugin's own show_panel): the same tab, no new one.
+    strip.host.show_panel("typhon.homography")
+    assert dock.count() == first + 1
+    # Switched off while docked: the tab goes, nothing breaks.
+    strip.switch("typhon.homography", False)
+    pump(0.1)
+    assert layouts._dock_index("typhon.homography") == -1
+    strip.switch("typhon.homography", True)
+    assert layouts._dock_open("typhon.send_trigger")
+    layouts._dock_pop()                       # its own window again
+    pump(0.1)
+    assert strip.windows["typhon.send_trigger"].isVisible()
+    strip.windows["typhon.send_trigger"].hide()
+    layouts.choose("classic", save=False)
+    pump(0.1)
+    assert layouts.hub.borrowed() == [] and _panels_home(strip)
+
+
+def test_layout_o_chips_follow_the_camera_kind(many):
+    ui = many
+    layouts = ui._typhon_layouts
+    layouts.choose("chips", save=False)
+    pump(0.1)
+
+    def chips(row):
+        out = []
+        for i in range(row.count()):
+            w = row.itemAt(i).widget()
+            if isinstance(w, QPushButton) and w.objectName() == "tyChip":
+                out.append(w.text())
+        return out
+
+    cam_row, rig_row = layouts._chip_rows
+    assert "EVK4 view" not in chips(cam_row)         # no camera: frames
+    assert "Basler homography" in chips(cam_row)
+    assert "PLC trigger (Do-More)" in chips(rig_row)
+    assert "PLC trigger (Do-More)" not in chips(cam_row)
+    layouts.camera_fn = lambda: {"name": "cam2", "label": "Prophesee EVK4",
+                                 "kind": "event"}
+    layouts._chips_follow()
+    pump(0.05)
+    assert "EVK4 view" in chips(cam_row)
+    assert "Basler homography" not in chips(cam_row)
+    # Removing one chip is kept for that kind of camera only.
+    layouts.store.put("chips_event", ["typhon.evk_view"])
+    layouts._fill_chips()
+    assert chips(cam_row) == ["EVK4 view"]
+
+
+def test_layout_s_cards_add_move_remove_and_show_panels(many):
+    ui = many
+    strip = ui._plugin_strip
+    layouts = ui._typhon_layouts
+    layouts.store.put("cards", ["typhon.plc"])
+    layouts.choose("cards", save=False)
+    pump(0.1)
+    folds = layouts._folds
+    assert folds.pids() == ["typhon.plc"]
+    strip.host.show_panel("typhon.classify")         # becomes a card, open
+    pump(0.1)
+    assert folds.pids() == ["typhon.plc", "typhon.classify"]
+    assert "typhon.classify" in layouts.hub.borrowed()
+    folds.move_card("typhon.classify", -1)
+    assert layouts.store.get("cards") == ["typhon.classify", "typhon.plc"]
+    folds.remove_card("typhon.plc")
+    assert folds.pids() == ["typhon.classify"]
+    layouts.choose("classic", save=False)
+    pump(0.1)
+    assert layouts.hub.borrowed() == [] and _panels_home(strip)
+
+
+def test_layout_g_plugins_tab_filters_and_opens_a_section(many):
+    ui = many
+    layouts = ui._typhon_layouts
+    layouts.choose("film", save=False)
+    pump(0.1)
+    folds = layouts._folds
+    assert set(folds.folds) == set(ui._plugin_strip.shown())
+    folds.filter.setText("evk")
+    visible = {p for p, f in folds.folds.items() if not f.isHidden()}
+    assert visible == {"typhon.evk_view", "typhon.evk_layers"}
+    layouts.hub.open("typhon.plc")
+    pump(0.1)
+    bar, _stack = layouts._inspector
+    assert bar.tabText(bar.currentIndex()) == "Plugins"
+    assert folds.folds["typhon.plc"].head.isChecked()
+    assert "typhon.plc" in layouts.hub.borrowed()
+    layouts.choose("classic", save=False)
+    pump(0.1)
+    assert _panels_home(ui._plugin_strip)
+
+
+def test_layout_e_pinned_plugin_opens_in_the_inspector(many):
+    ui = many
+    layouts = ui._typhon_layouts
+    layouts.hub.set_pinned(["typhon.plc", "typhon.trigger"])
+    layouts.choose("rail", save=False)
+    pump(0.1)
+    plug_buttons, show_plugin, grid, more = layouts._rail_plugins
+    assert list(plug_buttons) == ["typhon.plc", "typhon.trigger"]
+    _buttons, inspector, _stack = layouts._rail
+    plug_buttons["typhon.plc"].click()
+    pump(0.1)
+    assert inspector.isVisible() and layouts.hub.borrowed() == ["typhon.plc"]
+    plug_buttons["typhon.trigger"].click()           # one at a time
+    pump(0.1)
+    assert layouts.hub.borrowed() == ["typhon.trigger"]
+    plug_buttons["typhon.trigger"].click()           # again: hidden
+    pump(0.1)
+    assert not inspector.isVisible() and layouts.hub.borrowed() == []
+    grid._picked("typhon.send_trigger")            # More: any plugin
+    pump(0.1)
+    assert layouts.hub.borrowed() == ["typhon.send_trigger"]
+    layouts.choose("classic", save=False)
+    pump(0.1)
+    assert _panels_home(ui._plugin_strip)
