@@ -326,6 +326,13 @@ same list.
   defects.csv, after each run, Check results, 3-D view; linked cameras
   painting once on the build plate through each camera's homography;
   `council_core/layer_defects*.py`): `docs/typhon_layer_defects.md`.
+- The CXP pulse layers plugin (`typhon_plugins/cxp_layers/`: Andy's
+  `cxp_db15_io_exemplar.py` script; pulses into a Basler CXP frame
+  grabber's DB15 I/O, counted by the grabber's TriggerInStatisticsPulseCount,
+  start and stop saving the tapped camera's frames into
+  `<root>/LayerNNNN/frame_NNNNNN.png` plus `layers.csv`; the grabber set
+  through the camera's TL node map and put back at Disarm; Pulse now):
+  `docs/typhon_cxp_layers.md`.
 - The Speech tab transcribing a video or audio file to Markdown or text
   (faster-whisper in a child process, GPU then CPU, saved beside the file,
   Download model on press): `docs/handoff/speech_transcribe_files_2026-11-20.md`.

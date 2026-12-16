@@ -15,6 +15,12 @@ saves is the camera's own picture. It only:
     while its window is open or the main view is corrected). The listener
     is called on the grab thread and must only keep a reference.
 
+Since 15 December 2026 it also hands each frame to the WATCHERS
+(`watch(fn)`: `fn(tap, frame)`, for every tapped camera, on the grab
+thread): the trigger-script kit's live pictures
+(typhon_plugin_api/trigger_script.py, look()). A watcher too only keeps a
+reference; one that raises is passed over.
+
 No Qt, no numpy: a camera plugin's code may import neither Qt nor anything
 but the API (the camera contract), and this is imported by two of them.
 """
@@ -34,6 +40,22 @@ RECENT = 16
 TAPS: "weakref.WeakKeyDictionary[Any, Tap]" = weakref.WeakKeyDictionary()
 _UNHASHABLE: List["weakref.ref[Any]"] = []
 _LOCK = threading.Lock()
+#: fn(tap, frame) for every frame of every tapped camera (watch()).
+_WATCHERS: List[Callable[[Any, Any], None]] = []
+
+
+def watch(fn: Callable[[Any, Any], None]) -> None:
+    """Hand `fn(tap, frame)` every frame any tapped camera reads, on the
+    grab thread (once; again is a no-op). It must only keep a reference."""
+    with _LOCK:
+        if fn not in _WATCHERS:
+            _WATCHERS.append(fn)
+
+
+def unwatch(fn: Callable[[Any, Any], None]) -> None:
+    with _LOCK:
+        if fn in _WATCHERS:
+            _WATCHERS.remove(fn)
 
 
 class Tap:
@@ -90,6 +112,12 @@ class Tap:
                 listener(frame)
         except Exception as exc:                          # noqa: BLE001
             self.failed = f"{type(exc).__name__}: {exc}"
+        if _WATCHERS:
+            for fn in tuple(_WATCHERS):
+                try:
+                    fn(self, frame)
+                except Exception:                         # noqa: BLE001
+                    pass
 
     def showed(self, image: Any) -> bool:
         """Whether `image` is one of this camera's recent pictures."""

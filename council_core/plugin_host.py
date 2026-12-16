@@ -189,13 +189,14 @@ BUILTIN_PLUGINS: Tuple[Tuple[str, str], ...] = (
     ("typhon.evk_layers", "evk_layers"),
     ("typhon.homography", "homography"),
     ("typhon.layer_defects", "layer_defects"),
+    ("typhon.cxp_layers", "cxp_layers"),
 )
 #: Built-ins a new project does not run until ticked in Plugins… (a plugin
 #: home with no base set file): optional extras (Send trigger, 5 November
 #: 2026; PLC trigger, 24 November 2026; Event analysis, 25 November 2026;
 #: Buffer and pick, 30 November 2026; EVK4 view, 10 December 2026; EVK4
 #: layers, 14 December 2026; Basler homography, 14 December 2026; Layer
-#: defects, 15 December 2026). A base set written by the user lists what it
+#: defects, 15 December 2026; CXP pulse layers, 16 December 2026). A base set written by the user lists what it
 #: lists.
 OPTIONAL_BUILTINS: Tuple[str, ...] = ("typhon.send_trigger", "typhon.plc",
                                       "typhon.event_analysis",
@@ -203,7 +204,8 @@ OPTIONAL_BUILTINS: Tuple[str, ...] = ("typhon.send_trigger", "typhon.plc",
                                       "typhon.evk_view",
                                       "typhon.evk_layers",
                                       "typhon.homography",
-                                      "typhon.layer_defects")
+                                      "typhon.layer_defects",
+                                      "typhon.cxp_layers")
 
 
 def default_plugins(builtins: Sequence[Tuple[str, str]] = BUILTIN_PLUGINS
