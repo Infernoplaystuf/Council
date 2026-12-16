@@ -44,6 +44,7 @@ ROUNDS = 2
 MAX_SCRIPT = 9000
 
 SKEPTIC = "Skeptic"
+NO_CHANGE = "It did not change the copy."
 CODER = "Coder"
 
 _WHAT = {
@@ -248,17 +249,33 @@ def review(original: str, script: str, kind: str, coder: Chat,
             result.note = "Stopped."
             return result
         say("Asking the Coder to answer the Skeptic…")
+        asked = [{"role": "system", "content": pm.system_prompt(kind)},
+                 {"role": "user", "content": coder_request(
+                     original, result.script, problems, questions)}]
         try:
-            answer = str(coder([
-                {"role": "system", "content": pm.system_prompt(kind)},
-                {"role": "user", "content": coder_request(
-                    original, result.script, problems, questions)}]) or "")
+            answer = str(coder(asked) or "")
         except Exception as exc:                          # noqa: BLE001
             result.note = f"The Coder could not be asked: {exc}"
             return result
         result.turns.append(Turn(CODER, _prose(answer)))
         say(f"Coder: {_prose(answer)}")
-        outcome = _try_fix(result, answer, kind, tester, say)
+        outcome, refused = _try_fix(result, answer, kind, tester, say)
+        if refused and not stop():
+            # Its change was refused: once more, told why (a fix that
+            # forgot an import is still a fix worth having).
+            say("Asking the Coder to repair its change…")
+            try:
+                again = str(coder(asked + [
+                    {"role": "assistant", "content": answer},
+                    {"role": "user", "content": pm.fix_request(refused)}])
+                    or "")
+            except Exception as exc:                      # noqa: BLE001
+                result.note = f"The Coder could not be asked: {exc}"
+                return result
+            result.turns.append(Turn(CODER, _prose(again)))
+            second, _refused = _try_fix(result, again, kind, tester, say)
+            if second != NO_CHANGE:
+                outcome = second
         if exchange == rounds:
             break
         talk = talk[:1] + [{"role": "user", "content": skeptic_again(
@@ -267,20 +284,24 @@ def review(original: str, script: str, kind: str, coder: Chat,
 
 
 def _try_fix(result: Review, answer: str, kind: str,
-             tester: Optional[Tester], say: Callable[[str], None]) -> str:
+             tester: Optional[Tester], say: Callable[[str], None]
+             ) -> Tuple[str, str]:
     """Run the Coder's fix, if it gave one, and keep it when it is better.
-    What happened, in words for the Skeptic."""
+    (What happened, in words for the Skeptic; why the change was refused,
+    for the Coder, or '' when it was kept or there was none.)"""
     code, why = pm.code_from_reply(answer, result.script)
     if not code or code.strip() == result.script.strip():
-        return "It did not change the copy."
+        return NO_CHANGE, ""
     contract = pm.read(code, kind=kind)
     if why or not contract.ok:
-        reason = why or "; ".join(contract.problems)
+        reason = why or "It does not follow the contract:\n- " + \
+            "\n- ".join(contract.problems)
         say(f"The Coder's change was not kept: {reason}")
-        return f"It changed the copy, but the change was refused: {reason}"
+        return (f"It changed the copy, but the change was refused: "
+                f"{reason}", reason)
     if tester is None:
         result.script, result.contract, result.changed = code, contract, True
-        return "It changed the copy (not tested)."
+        return "It changed the copy (not tested).", ""
     say("Testing the Coder's change…")
     got = tester(code, contract)
     before = result.problem
@@ -293,10 +314,10 @@ def _try_fix(result: Review, answer: str, kind: str,
         result.changed = True
         return ("It changed the copy, and the change passed the test." if
                 not got else "It changed the copy; the test still finds: " +
-                _short(got, 600))
+                _short(got, 600)), ""
     say(f"The Coder's change was not kept: the test found {_short(got, 300)}")
     return ("It changed the copy, but the change failed the test, so the "
-            "copy was not changed: " + _short(got, 600))
+            "copy was not changed: " + _short(got, 600)), str(got)
 
 
 def role_chat(role: str) -> Chat:

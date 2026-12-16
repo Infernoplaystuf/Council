@@ -250,3 +250,21 @@ def test_a_problem_line_that_says_none_is_agreement():
 
 def test_the_skeptic_is_told_what_is_meant_to_change():
     assert "argparse" in mc.SYSTEM and "never a PROBLEM" in mc.SYSTEM
+
+
+def test_a_refused_fix_goes_back_to_the_coder_once_with_the_reason():
+    """Granite's fix for the bright-pixels copy forgot to import Image, and
+    was refused twice without being told why (bench, 16 Dec 2026)."""
+    right = text("reference.py")
+    wrong = text("granite_12bit_wrong.py")
+    problem = shadow_test(wrong, pm.read(wrong, kind=pm.TRIGGER))
+    no_import = right.replace("import numpy as np\n", "")
+    assert no_import != right
+    coder = Scripted("```python\n" + no_import + "```",
+                     "```python\n" + right + "```")
+    skeptic = Scripted("PROBLEM: the dtype is checked after astype", "AGREE")
+    got = mc.review(text("original.py"), wrong, pm.TRIGGER, coder, skeptic,
+                    tester=shadow_test, problem=problem)
+    assert got.changed and got.agreed and not got.problem
+    repair = coder.asked[1][-1]["content"]
+    assert "np is used but never imported" in repair, repair
