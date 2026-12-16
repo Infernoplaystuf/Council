@@ -48,8 +48,8 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt
-from PySide6.QtGui import QFont, QResizeEvent
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QPushButton, QScrollArea,
                                QSizePolicy, QStackedWidget, QTabBar,
@@ -62,13 +62,26 @@ LAYOUTS: Tuple[Tuple[str, str], ...] = (
     ("dock", "B · Big view + dock"),
     ("steps", "C · Set up / Capture / Review"),
     ("toolbar", "D · Toolbar + full view"),
+    ("rail", "E · Icon rail + inspector (dark)"),
+    ("film", "G · Inspector + filmstrip (dark)"),
 )
+#: Layouts drawn in the modern dark look.
+DARK_LAYOUTS = ("rail", "film")
 KEYS = tuple(k for k, _ in LAYOUTS)
 STORE_FILE = "typhon_layout.json"
 ENV = "TYPHON_LAYOUT"
 
 BG = "#045f80"
 LINE = "#2a7ea0"
+#: The colours the layouts draw with: Typhon's teal (A-D) or the modern
+#: dark look (E, G). Set by the switcher before it builds a layout.
+TEAL = {"bg": BG, "panel": BG, "line": LINE, "text": "#ffffff",
+        "muted": "#d3e9f1", "button": BG, "tab": "#0b4f6a", "dark": False}
+DARK = {"bg": "#0f1216", "panel": "#171c22", "line": "#2a323c",
+        "text": "#e6edf3", "muted": "#9aa7b4", "button": "#232a33",
+        "tab": "#12161b", "dark": True, "accent": "#2bb3c0",
+        "rec": "#c2410c", "field": "#0b0e11"}
+PAL: Dict[str, Any] = dict(TEAL)
 #: The gap under the picture where the camera dropdown sits (camera_tiles).
 GAP = 26
 
@@ -156,16 +169,16 @@ def save_choice(setup_path: Optional[Path], key: str) -> None:
 # ======================================================================
 def _heading(text: str, parent: QWidget, size: int = 11) -> QLabel:
     lab = QLabel(text, parent)
-    lab.setStyleSheet(f"QLabel {{ background-color: {BG}; color: #ffffff;"
-                      f" font: bold {size}pt 'Arial'; }}")
+    lab.setStyleSheet(f"QLabel {{ background: transparent;"
+                      f" color: {PAL['text']}; font: bold {size}pt 'Arial'; }}")
     return lab
 
 
 def _note(text: str, parent: QWidget, wrap: bool = False) -> QLabel:
     lab = QLabel(text, parent)
     lab.setWordWrap(wrap)
-    lab.setStyleSheet(f"QLabel {{ background-color: {BG}; color: #d3e9f1;"
-                      " font: 9pt 'Arial'; }")
+    lab.setStyleSheet(f"QLabel {{ background: transparent;"
+                      f" color: {PAL['muted']}; font: 9pt 'Arial'; }}")
     return lab
 
 
@@ -176,9 +189,10 @@ class _Card(QFrame):
                  spacing: int = 6) -> None:
         super().__init__(parent)
         self.setObjectName("tyCard")
-        self.setStyleSheet(f"QFrame#tyCard {{ background-color: {BG};"
-                           f" border: 1px solid {LINE};"
-                           " border-radius: 6px; }")
+        radius = 10 if PAL["dark"] else 6
+        self.setStyleSheet(f"QFrame#tyCard {{ background-color: {PAL['panel']};"
+                           f" border: 1px solid {PAL['line']};"
+                           f" border-radius: {radius}px; }}")
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(10, 8, 10, 10)
         self.box.setSpacing(spacing)
@@ -192,8 +206,8 @@ class _Fold(QFrame):
     def __init__(self, title: str, parent: QWidget, open_: bool) -> None:
         super().__init__(parent)
         self.setObjectName("tyFold")
-        self.setStyleSheet(f"QFrame#tyFold {{ background-color: {BG};"
-                           f" border: 1px solid {LINE};"
+        self.setStyleSheet(f"QFrame#tyFold {{ background-color: {PAL['panel']};"
+                           f" border: 1px solid {PAL['line']};"
                            " border-radius: 6px; }")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(8, 4, 8, 8)
@@ -204,9 +218,10 @@ class _Fold(QFrame):
         self.head.setChecked(open_)
         self.head.setToolButtonStyle(
             Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.head.setStyleSheet("QToolButton { border: none; color: #ffffff;"
+        self.head.setStyleSheet(f"QToolButton {{ border: none;"
+                                f" color: {PAL['text']};"
                                 " font: bold 11pt 'Arial';"
-                                f" background-color: {BG}; }}")
+                                " background: transparent; }")
         self.head.setSizePolicy(QSizePolicy.Policy.Expanding,
                                 QSizePolicy.Policy.Fixed)
         outer.addWidget(self.head)
@@ -226,6 +241,8 @@ class _Fold(QFrame):
 
 def _theme(button: QPushButton) -> None:
     """The wireframe's own button look (teal, white Arial 11)."""
+    if PAL["dark"]:
+        return                       # the host's dark style sheet draws it
     button.setStyleSheet(f"QPushButton {{ background-color: {BG};"
                          " color: #ffffff; }")
     button.setFont(QFont("Arial", 11))
@@ -252,7 +269,7 @@ def _row(*items: Any, spacing: int = 6) -> QHBoxLayout:
 def _sep(parent: QWidget) -> QFrame:
     line = QFrame(parent)
     line.setFixedSize(1, 26)
-    line.setStyleSheet(f"background-color: {LINE};")
+    line.setStyleSheet(f"background-color: {PAL['line']};")
     return line
 
 
@@ -263,7 +280,7 @@ _SIZE_KEYS = ("minimumSize", "maximumSize", "sizePolicy", "styleSheet",
 def _snapshot(widget: QWidget) -> Dict[str, Any]:
     """What a layout may change on a wireframe widget, to put back."""
     kept: Dict[str, Any] = {k: getattr(widget, k)() for k in _SIZE_KEYS}
-    for name in ("placeholderText", "wordWrap"):
+    for name in ("placeholderText", "wordWrap", "icon"):
         getter = getattr(widget, name, None)
         if callable(getter) and not isinstance(widget, QComboBox):
             try:
@@ -280,11 +297,164 @@ def _restore(widget: QWidget, kept: Dict[str, Any]) -> None:
     widget.setStyleSheet(kept["styleSheet"])
     widget.setToolTip(kept["toolTip"])
     widget.setFont(kept["font"])
-    for name in ("placeholderText", "wordWrap"):
+    for name in ("placeholderText", "wordWrap", "icon"):
         if name in kept:
             setter = getattr(widget, "set" + name[0].upper() + name[1:], None)
             if callable(setter):
                 setter(kept[name])
+
+
+#: Stroke icons for the modern layouts (24 x 24 SVG paths).
+ICONS = {
+    "cam": '<path d="M3 7h3l2-2h6l2 2h3v11H3z"/><circle cx="12" cy="12.5" r="3.2"/>',
+    "rec": '<circle cx="12" cy="12" r="6"/>',
+    "stop": '<rect x="7" y="7" width="10" height="10" rx="1"/>',
+    "shot": '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
+    "crop": '<path d="M6 2v16h16"/><path d="M2 6h16v16"/>',
+    "sliders": '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/>'
+               '<circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/>'
+               '<circle cx="18" cy="18" r="2"/>',
+    "stack": '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
+    "pulse": '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
+}
+
+
+def _icon(name: str, color: str = "#e6edf3", size: int = 16) -> QIcon:
+    """One of ICONS drawn in `color` (QtSvg; an empty icon without it)."""
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+    except ImportError:                                   # pragma: no cover
+        return QIcon()
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" '
+           f'fill="none" stroke="{color}" stroke-width="1.8" '
+           'stroke-linecap="round" stroke-linejoin="round">'
+           f'{ICONS[name]}</svg>')
+    renderer = QSvgRenderer(svg.encode("utf-8"))
+    pix = QPixmap(size * 2, size * 2)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    renderer.render(painter, QRectF(0, 0, size * 2, size * 2))
+    painter.end()
+    pix.setDevicePixelRatio(2.0)
+    return QIcon(pix)
+
+
+class _Filmstrip(QFrame):
+    """Layout G's strip of saved frames around the one on the slider.
+
+    The frames are the slider's own list (the CaptureReviewer's `files`);
+    a click moves the slider as a user's drag does. Small pictures are
+    made on a worker thread (a 65-megapixel PNG takes a second or two to
+    read) and kept; the strip asks for at most COUNT at a time, and none
+    while a run is being captured."""
+
+    COUNT = 11
+    THUMB = QSize(96, 64)
+
+    def __init__(self, parent: QWidget, app: Any) -> None:
+        super().__init__(parent)
+        self.app = app
+        self.setObjectName("tyFilm")
+        self.setFixedHeight(self.THUMB.height() + 16)
+        self.setStyleSheet("QFrame#tyFilm { background: transparent; }"
+                           " QToolButton { border: 2px solid transparent;"
+                           " border-radius: 6px; background: #1d232b;"
+                           " color: #9aa7b4; font: 8pt 'Segoe UI'; }"
+                           " QToolButton:checked { border-color: #2bb3c0; }")
+        self.row = QHBoxLayout(self)
+        self.row.setContentsMargins(0, 4, 0, 4)
+        self.row.setSpacing(8)
+        self.cells: List[QToolButton] = []
+        for _ in range(self.COUNT):
+            cell = QToolButton(self)
+            cell.setCheckable(True)
+            cell.setFixedSize(self.THUMB.width(), self.THUMB.height())
+            cell.setIconSize(self.THUMB - QSize(6, 6))
+            cell.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            cell.clicked.connect(lambda _c=False, c=cell: self._go(c))
+            cell.hide()
+            self.row.addWidget(cell)
+            self.cells.append(cell)
+        self.row.addStretch(1)
+        self._thumbs: Dict[str, QImage] = {}
+        self._asked: set = set()
+        self._pool = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(400)
+        self._timer.timeout.connect(self.refresh)
+        self._timer.start()
+        self.refresh()
+
+    def _files(self) -> List[str]:
+        reviewer = getattr(self.app, "_capture_review", None)
+        return list(getattr(reviewer, "files", []) or [])
+
+    def _busy(self) -> bool:
+        reviewer = getattr(self.app, "_capture_review", None)
+        return bool(getattr(reviewer, "_capturing", False))
+
+    def refresh(self) -> None:
+        files = self._files()
+        scrub = getattr(self.app, W["scrub"], None)
+        at = scrub.get() if scrub is not None else 0
+        half = self.COUNT // 2
+        first = max(0, min(at - half, len(files) - self.COUNT))
+        for i, cell in enumerate(self.cells):
+            index = first + i
+            if index >= len(files):
+                cell.hide()
+                continue
+            path = files[index]
+            cell.index = index
+            cell.setChecked(index == at)
+            cell.setToolTip(f"{index}: {Path(path).name}")
+            image = self._thumbs.get(path)
+            if image is not None:
+                cell.setIcon(QIcon(QPixmap.fromImage(image)))
+                cell.setText("")
+            else:
+                cell.setIcon(QIcon())
+                cell.setText(str(index))
+                if not self._busy():
+                    self._ask(path)
+            cell.show()
+
+    def _ask(self, path: str) -> None:
+        if path in self._asked:
+            return
+        self._asked.add(path)
+        if self._pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._pool = ThreadPoolExecutor(1, thread_name_prefix="tyFilm")
+        size = (self.THUMB.width() - 6, self.THUMB.height() - 6)
+
+        def make() -> None:
+            try:
+                from PIL import Image
+                with Image.open(path) as im:
+                    im.thumbnail(size)
+                    im = im.convert("RGB")
+                    data = im.tobytes()
+                    img = QImage(data, im.width, im.height, im.width * 3,
+                                 QImage.Format.Format_RGB888).copy()
+                self._thumbs[path] = img
+            except Exception:                             # noqa: BLE001
+                pass
+
+        self._pool.submit(make)
+
+    def _go(self, cell: QToolButton) -> None:
+        scrub = getattr(self.app, W["scrub"], None)
+        index = getattr(cell, "index", None)
+        if scrub is not None and index is not None:
+            scrub.set(int(index), notify=True)
+        self.refresh()
+
+    def stop(self) -> None:
+        self._timer.stop()
+        if self._pool is not None:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = None
 
 
 # ======================================================================
@@ -308,6 +478,10 @@ class TyphonLayouts(QObject):
         self._keep_hidden: List[QWidget] = []
         #: Wireframe widgets whose words a layout changed: (widget, words).
         self._texts: List[Tuple[QWidget, str]] = []
+        #: Widgets inside the wireframe's ones whose own style sheet the
+        #: dark look cleared: (widget, style sheet).
+        self._styles: List[Tuple[QWidget, str]] = []
+        self._film: Optional["_Filmstrip"] = None
         #: Widgets inside the window's own children (the ROI bar, the
         #: Triggering note) a layout hid: (widget, hidden before).
         self._inner: List[Tuple[QWidget, bool]] = []
@@ -446,6 +620,17 @@ class TyphonLayouts(QObject):
         for widget, text in self._texts:
             widget.setText(text)
         self._texts = []
+        for widget, style in self._styles:
+            try:
+                widget.setStyleSheet(style)
+            except RuntimeError:
+                pass
+        self._styles = []
+        if self._film is not None:
+            self._film.stop()
+            self._film = None
+        PAL.clear()
+        PAL.update(TEAL)
         host, self.host = self.host, None
         host.hide()
         host.deleteLater()
@@ -469,12 +654,18 @@ class TyphonLayouts(QObject):
                 self._taken.append((child, child.isHidden(),
                                     _snapshot(child)))
                 child.hide()
+        PAL.clear()
+        PAL.update(DARK if key in DARK_LAYOUTS else TEAL)
         self.host = QWidget(app)
         self.host.setObjectName("tyHost")
         self.host.setGeometry(0, 0, app.width(), app.height())
         root = QVBoxLayout(self.host)
         root.setContentsMargins(16, 12, 16, 10)
         root.setSpacing(10)
+        if PAL["dark"]:
+            root.setContentsMargins(0, 0, 0, 0)
+            root.setSpacing(0)
+            self._go_dark()
         canvas = self._w("canvas")
         for name in ("_btn_draw", "_btn_apply", "_btn_clear", "_roi_note"):
             self._hide_inner(getattr(canvas, name, None))
@@ -484,6 +675,8 @@ class TyphonLayouts(QObject):
             if widget.parentWidget() is not app:
                 widget.setVisible(not hidden and not any(
                     widget is k for k in self._keep_hidden))
+        if PAL["dark"]:
+            self._clear_styles()
         self.host.show()
 
     def _layout_children(self) -> List[QWidget]:
@@ -653,12 +846,13 @@ class TyphonLayouts(QObject):
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         inner = QWidget(area)
         inner.setObjectName("tySide")
-        inner.setStyleSheet(f"QWidget#tySide {{ background-color: {BG}; }}")
+        inner.setStyleSheet(f"QWidget#tySide {{ background-color: {PAL['bg']}; }}")
         col = QVBoxLayout(inner)
         col.setContentsMargins(0, 0, 4, 0)
         col.setSpacing(10)
         area.setWidget(inner)
-        area.setStyleSheet(f"QScrollArea {{ background-color: {BG}; }}")
+        area.setStyleSheet(f"QScrollArea {{ background-color: {PAL['bg']};"
+                           " border: none; }")
         return area, col
 
     # ----- A: tidy three columns -----------------------------------------
@@ -908,6 +1102,298 @@ class TyphonLayouts(QObject):
         # Its own copy of the slider row's room: the drawer's handle and
         # the status bar take none from the picture's gap.
         self._drawer = (handle, tabs)
+
+    # ----- the modern dark look (E, G) ------------------------------------
+    def _go_dark(self) -> None:
+        d = DARK
+        self.host.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.host.setStyleSheet(f"""
+QWidget#tyHost {{ background-color: {d['bg']}; }}
+QWidget#tyHost QLabel {{ color: {d['text']}; background: transparent; }}
+QWidget#tyHost QPushButton {{ background-color: {d['button']};
+  color: {d['text']}; border: 1px solid {d['line']}; border-radius: 7px;
+  padding: 5px 12px; font: 10pt 'Segoe UI'; }}
+QWidget#tyHost QPushButton:hover {{ background-color: #2c3540; }}
+QWidget#tyHost QPushButton:disabled {{ color: #66717d; }}
+QWidget#tyHost QPushButton[tyRec="true"] {{ background-color: {d['rec']};
+  border-color: #ea6a34; color: #ffffff; font-weight: bold; }}
+QWidget#tyHost QLineEdit, QWidget#tyHost QSpinBox,
+QWidget#tyHost QComboBox, QWidget#tyHost QListWidget {{
+  background-color: {d['field']}; color: {d['text']};
+  border: 1px solid {d['line']}; border-radius: 6px; padding: 3px 6px; }}
+QWidget#tyHost QComboBox QAbstractItemView {{ background-color: {d['panel']};
+  color: {d['text']}; selection-background-color: #1f8a96; }}
+QWidget#tyHost QTabWidget::pane {{ border: 1px solid {d['line']};
+  border-radius: 8px; background-color: {d['panel']}; }}
+QWidget#tyHost QTabWidget QWidget {{ background-color: {d['panel']};
+  color: {d['text']}; }}
+QWidget#tyHost QTabBar::tab {{ background: {d['tab']}; color: {d['muted']};
+  padding: 6px 12px; border: 1px solid {d['line']}; border-radius: 6px;
+  margin-right: 3px; }}
+QWidget#tyHost QTabBar::tab:selected {{ background: #232a33;
+  color: #ffffff; }}
+QWidget#tyHost QSlider::groove:horizontal {{ height: 4px;
+  background: #303844; border-radius: 2px; }}
+QWidget#tyHost QSlider::sub-page:horizontal {{ background: {d['accent']};
+  border-radius: 2px; }}
+QWidget#tyHost QSlider::handle:horizontal {{ background: #ffffff;
+  width: 14px; margin: -6px 0; border-radius: 7px; }}
+QWidget#tyHost QScrollArea {{ border: none; background: {d['bg']}; }}
+QFrame#tyRail {{ background-color: #0b0e11;
+  border-right: 1px solid {d['line']}; }}
+QFrame#tyInspector {{ background-color: #12161b;
+  border-right: 1px solid {d['line']}; }}
+QFrame#tyInspectorR {{ background-color: #12161b;
+  border-left: 1px solid {d['line']}; }}
+QFrame#tyBar {{ background-color: {d['bg']};
+  border-bottom: 1px solid {d['line']}; }}
+QFrame#tyStatusBar {{ background-color: #0b0e11;
+  border-top: 1px solid {d['line']}; }}
+QFrame#tyStatusBar QLabel {{ color: {d['muted']}; }}
+QToolButton#tyRailButton {{ border: none; border-radius: 9px;
+  background: transparent; }}
+QToolButton#tyRailButton:checked {{ background-color: #1f8a96; }}
+QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
+""")
+
+    def _clear_styles(self) -> None:
+        """Wireframe widgets carry their own teal style sheets (by object
+        name), which beat the host's: cleared while a dark layout shows
+        (their own, through _snapshot; their children's, here)."""
+        for widget, _hidden, _kept in self._taken:
+            if widget.parentWidget() is self.app:
+                continue
+            widget.setStyleSheet("")
+            for child in widget.findChildren(QWidget):
+                style = child.styleSheet()
+                if style:
+                    self._styles.append((child, style))
+                    child.setStyleSheet("")
+        start = self._w("start")
+        if isinstance(start, QPushButton):
+            # Drawn orange by the host's sheet (a property, not a new
+            # object name: frame_camera finds its buttons by theirs).
+            start.setProperty("tyRec", True)
+            start.style().unpolish(start)
+            start.style().polish(start)
+
+    def _dark_header(self, *middle: Any) -> QFrame:
+        bar = QFrame(self.host)
+        bar.setObjectName("tyBar")
+        bar.setFixedHeight(56)
+        row = self._header(*middle)
+        row.setContentsMargins(16, 8, 16, 8)
+        bar.setLayout(row)
+        return bar
+
+    def _status_bar(self) -> QFrame:
+        bar = QFrame(self.host)
+        bar.setObjectName("tyStatusBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(16, 4, 16, 4)
+        row.setSpacing(18)
+        for name in ("status", "current"):
+            row.addWidget(self._take(name))
+        row.addStretch(1)
+        lab = self._take("folder_lbl")
+        self._retext(lab, "Save to")
+        folder = self._take("folder")
+        folder.setMinimumWidth(340)
+        row.addWidget(lab)
+        row.addWidget(folder)
+        return bar
+
+    def _capture_buttons(self) -> QHBoxLayout:
+        now = self._take("now")
+        self._retext(now, "Capture now")
+        now.setIcon(_icon("shot"))
+        start = self._take("start")
+        self._retext(start, "Start")
+        start.setIcon(_icon("rec", "#ffffff"))
+        stop = self._take("stop")
+        self._retext(stop, "Stop")
+        stop.setIcon(_icon("stop"))
+        return _row(now, start, stop)
+
+    # ----- E: icon rail + inspector ------------------------------------------
+    def _build_rail(self, root: QVBoxLayout) -> None:
+        host = self.host
+        outer = QHBoxLayout()
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        rail = QFrame(host)
+        rail.setObjectName("tyRail")
+        rail.setFixedWidth(62)
+        rbox = QVBoxLayout(rail)
+        rbox.setContentsMargins(9, 12, 9, 12)
+        rbox.setSpacing(6)
+        logo = QLabel("T", rail)
+        logo.setFixedSize(36, 36)
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setStyleSheet("QLabel { background-color: #1f8a96; color: white;"
+                           " border-radius: 9px; font: bold 13pt 'Segoe UI'; }")
+        rbox.addWidget(logo)
+        rbox.addSpacing(10)
+        inspector = QFrame(host)
+        inspector.setObjectName("tyInspector")
+        inspector.setFixedWidth(340)
+        ibox = QVBoxLayout(inspector)
+        ibox.setContentsMargins(14, 14, 14, 14)
+        ibox.setSpacing(10)
+        title = _heading("", inspector, 12)
+        ibox.addWidget(title)
+        stack = QStackedWidget(inspector)
+        ibox.addWidget(stack, 1)
+        pages = []
+        # Cameras
+        page = QWidget(stack)
+        pbox = QVBoxLayout(page)
+        pbox.setContentsMargins(0, 0, 0, 0)
+        pbox.addWidget(self._cameras(page, title=""))
+        pbox.addStretch(1)
+        pages.append(("cam", "Cameras", page))
+        # Camera settings + presets
+        page = QWidget(stack)
+        pbox = QVBoxLayout(page)
+        pbox.setContentsMargins(0, 0, 0, 0)
+        pbox.setSpacing(10)
+        tabs = self._take("tabs")
+        tabs.setMinimumHeight(300)
+        tabs.setMaximumHeight(380)
+        pbox.addWidget(tabs)
+        pbox.addWidget(self._presets(page))
+        pbox.addStretch(1)
+        pages.append(("sliders", "Camera settings", page))
+        # Region
+        page = QWidget(stack)
+        pbox = QVBoxLayout(page)
+        pbox.setContentsMargins(0, 0, 0, 0)
+        pbox.addWidget(self._region(page, title=""))
+        pbox.addStretch(1)
+        pages.append(("crop", "Region", page))
+        # Datasets
+        page = QWidget(stack)
+        pbox = QVBoxLayout(page)
+        pbox.setContentsMargins(0, 0, 0, 0)
+        pbox.addWidget(self._datasets(page, title=""))
+        pbox.addStretch(1)
+        pages.append(("stack", "Datasets", page))
+        # Checks
+        page = QWidget(stack)
+        pbox = QVBoxLayout(page)
+        pbox.setContentsMargins(0, 0, 0, 0)
+        pbox.addWidget(self._checks(page, title=""), 1)
+        pages.append(("pulse", "Checks", page))
+        buttons: List[QToolButton] = []
+
+        def pick(index: int) -> None:
+            same = inspector.isVisible() and stack.currentIndex() == index
+            for i, b in enumerate(buttons):
+                b.setChecked(i == index and not same)
+            if same:
+                inspector.hide()
+            else:
+                stack.setCurrentIndex(index)
+                title.setText(pages[index][1])
+                inspector.show()
+            self._after()
+
+        for i, (icon, name, page) in enumerate(pages):
+            stack.addWidget(page)
+            b = QToolButton(rail)
+            b.setObjectName("tyRailButton")
+            b.setIcon(_icon(icon, "#c9d3dd", 22))
+            b.setIconSize(QSize(22, 22))
+            b.setFixedSize(44, 44)
+            b.setCheckable(True)
+            b.setToolTip(name)
+            b.setAccessibleName(name)
+            b.clicked.connect(lambda _c=False, i=i: pick(i))
+            rbox.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
+            buttons.append(b)
+        rbox.addStretch(1)
+        outer.addWidget(rail)
+        outer.addWidget(inspector)
+        main = QVBoxLayout()
+        main.setContentsMargins(0, 0, 0, 0)
+        main.setSpacing(0)
+        main.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
+        view = QVBoxLayout()
+        view.setContentsMargins(16, 12, 16, 10)
+        view.addLayout(self._viewer(), 1)
+        main.addLayout(view, 1)
+        main.addWidget(self._status_bar())
+        outer.addLayout(main, 1)
+        root.addLayout(outer, 1)
+        pick(2)                       # Region open at first
+        self._rail = (buttons, inspector, stack)
+
+    # ----- G: inspector + filmstrip ------------------------------------------
+    def _build_film(self, root: QVBoxLayout) -> None:
+        host = self.host
+        root.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        left = QVBoxLayout()
+        left.setContentsMargins(16, 12, 16, 10)
+        left.setSpacing(8)
+        left.addLayout(self._viewer(self._take("add_ds")), 1)
+        self._film = _Filmstrip(host, self.app)
+        left.addWidget(self._film)
+        body.addLayout(left, 1)
+        inspector = QFrame(host)
+        inspector.setObjectName("tyInspectorR")
+        inspector.setFixedWidth(350)
+        ibox = QVBoxLayout(inspector)
+        ibox.setContentsMargins(14, 14, 14, 14)
+        ibox.setSpacing(10)
+        bar = QTabBar(inspector)
+        for name in ("Camera", "Region", "Cameras", "Data"):
+            bar.addTab(name)
+        bar.setDrawBase(False)
+        bar.setExpanding(False)
+        ibox.addWidget(bar)
+        stack = QStackedWidget(inspector)
+        ibox.addWidget(stack, 1)
+        cam = QWidget(stack)
+        c = QVBoxLayout(cam)
+        c.setContentsMargins(0, 0, 0, 0)
+        c.setSpacing(10)
+        tabs = self._take("tabs")
+        tabs.setMinimumHeight(300)
+        tabs.setMaximumHeight(380)
+        c.addWidget(tabs)
+        c.addWidget(self._presets(cam))
+        c.addStretch(1)
+        stack.addWidget(cam)
+        reg = QWidget(stack)
+        r = QVBoxLayout(reg)
+        r.setContentsMargins(0, 0, 0, 0)
+        r.addWidget(self._region(reg))
+        r.addStretch(1)
+        stack.addWidget(reg)
+        cams = QWidget(stack)
+        k = QVBoxLayout(cams)
+        k.setContentsMargins(0, 0, 0, 0)
+        k.addWidget(self._cameras(cams))
+        k.addStretch(1)
+        stack.addWidget(cams)
+        data = QWidget(stack)
+        dl = QVBoxLayout(data)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(10)
+        dl.addWidget(self._datasets(data))
+        dl.addWidget(self._checks(data), 1)
+        stack.addWidget(data)
+        bar.currentChanged.connect(lambda i: (stack.setCurrentIndex(i),
+                                              self._after()))
+        bar.setCurrentIndex(1)
+        stack.setCurrentIndex(1)
+        body.addWidget(inspector)
+        root.addLayout(body, 1)
+        root.addWidget(self._status_bar())
+        self._inspector = (bar, stack)
 
     def _popup_button(self, text: str, panel: QWidget,
                       width: int) -> QPushButton:

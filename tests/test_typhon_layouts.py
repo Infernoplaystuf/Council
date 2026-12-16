@@ -290,3 +290,73 @@ def test_it_captures_a_run_in_each_layout(ui, tmp_path, key):
     ui.btn_stop_capture.click()
     pump(2.0, until=lambda: not slot.session.saving)
     assert len(list(tmp_path.glob("*_frame_*.png"))) >= 3
+
+
+def _styles(window):
+    out = {}
+    for name in tl.W.values():
+        widget = getattr(window, name, None)
+        if isinstance(widget, QWidget):
+            out[name] = widget.styleSheet()
+            for i, child in enumerate(widget.findChildren(QWidget)):
+                out[f"{name}/{i}"] = child.styleSheet()
+    return out
+
+
+@pytest.mark.parametrize("key", tl.DARK_LAYOUTS)
+def test_the_dark_look_gives_every_style_back(ui, key):
+    before = _styles(ui)
+    layouts = ui._typhon_layouts
+    layouts.choose(key, save=False)
+    pump(0.1)
+    assert tl.PAL["dark"]
+    assert ui.lbl_live_view.styleSheet() == ""       # the teal one cleared
+    assert ui.btn_start_capture.property("tyRec")
+    layouts.choose("classic", save=False)
+    pump(0.05)
+    assert not tl.PAL["dark"]
+    assert _styles(ui) == before
+
+
+def test_layout_e_rail_opens_and_hides_its_inspector(ui):
+    layouts = ui._typhon_layouts
+    layouts.choose("rail", save=False)
+    pump(0.1)
+    buttons, inspector, stack = layouts._rail
+    assert inspector.isVisible() and stack.currentIndex() == 2   # Region
+    assert ui.btn_apply_area_to_camera.isVisible()
+    buttons[1].click()                                # Camera settings
+    pump(0.05)
+    assert ui.nbk_camera_settings.isVisible()
+    assert not ui.btn_apply_area_to_camera.isVisible()
+    buttons[1].click()                                # again: hidden
+    pump(0.05)
+    assert not inspector.isVisible()
+    assert ui.img_image_canvas.isVisible()
+
+
+def test_layout_g_filmstrip_follows_and_moves_the_slider(ui, tmp_path):
+    from PIL import Image
+    for i in range(15):
+        Image.new("L", (64, 48), i * 10).save(
+            tmp_path / f"run_frame_{i:06d}.png")
+    layouts = ui._typhon_layouts
+    layouts.choose("film", save=False)
+    ui.ports.capture_folder.set(str(tmp_path))
+    ui._capture_review.reload()
+    pump(0.2)
+    film = layouts._film
+    assert film is not None
+    film.refresh()
+    shown = [c for c in film.cells if c.isVisible()]
+    assert len(shown) == film.COUNT
+    assert pump(5.0, until=lambda: len(film._thumbs) >= 5)
+    target = shown[7]
+    wanted = target.index
+    target.click()
+    pump(0.3)
+    assert ui.scr_frame.get() == wanted
+    # The strip follows: the picked frame is the checked one.
+    assert [c.index for c in film.cells if c.isChecked()] == [wanted]
+    layouts.choose("classic", save=False)
+    assert layouts._film is None

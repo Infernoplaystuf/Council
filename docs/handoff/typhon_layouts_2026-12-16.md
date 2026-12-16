@@ -17,6 +17,11 @@ A "Layout: …" dropdown at the top of every "Typhon (plugins)" window
 | `dock` | B · Big view + dock | the picture takes most of the window; a right-hand dock of fold-away sections (Cameras, Camera settings, Region, Presets, Datasets, Checks); Start / Capture now / Stop in the header |
 | `steps` | C · Set up / Capture / Review | three tabs: Set up (cameras, presets, settings tabs), Capture (folder, Start/Stop, Region, picture), Review (checks, datasets, picture + slider) |
 | `toolbar` | D · Toolbar + full view | one header toolbar; Region, Presets, Cameras and Review open as pop-overs; the settings tabs in a drawer on the right; a status bar with the save folder |
+| `rail` | E · Icon rail + inspector (dark) | modern dark look; an icon rail on the left (Cameras, Camera settings + presets, Region, Datasets, Checks) opens one inspector panel at a time, a second click hides it; status bar with the save folder |
+| `film` | G · Inspector + filmstrip (dark) | modern dark look; picture with a filmstrip of saved frames under the slider (click one to go to it; small pictures made on a worker thread, none asked for while capturing); right inspector tabs Camera / Region / Cameras / Data |
+
+E and G were added the same day after Andy asked for more modern options
+(round 2 mockups E-H on the canvas; Andy picked E and G).
 
 **Region** (every new layout): ROI and crop box as one panel: Draw / Zoom /
 Clear (the picture's own ROI methods), the box as `x, y, w, h` (the
@@ -47,6 +52,12 @@ window lacking Typhon's widgets (`typhon_layouts.fits`) is left alone.
   picture, so every layout leaves it a gap (`GAP`).
 * The wireframe (`examples/gui/typhon_plugins.gspec`) and the generated
   code are untouched.
+* The dark look (E, G): the module palette `PAL` is DARK while they
+  build; the host carries one dark style sheet; each wireframe widget's own
+  teal sheet (and its children's) is cleared and given back by Classic;
+  Start is drawn orange through the `tyRec` property (not a new object
+  name: frame_camera finds buttons by theirs). Camera tabs added after the
+  switch keep their own teal sheets.
 
 Tests: `tests/test_typhon_layouts.py` (in the Typhon gate): each layout
 and back to Classic leaves every widget where, as and what it was; the
