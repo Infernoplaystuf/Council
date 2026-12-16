@@ -23,6 +23,7 @@ import asyncio
 import json
 import os
 import socket
+import re
 import subprocess
 import sys
 import textwrap
@@ -660,7 +661,8 @@ def test_a_test_that_tried_fails_even_if_it_swallowed_the_refusal(tmp_path):
     assert code == 1, out
     # pytest counts a test whose call passed and whose teardown failed in
     # both columns: "3 passed, 2 errors" - and the run fails.
-    assert "3 passed, 2 errors" in out, out
+    # (Other counts, such as "8 warnings", may sit between the two.)
+    assert re.search(r"3 passed, (\d+ warnings?, )?2 errors", out), out
     assert "ERROR at teardown of test_swallowed_here" in out
     assert "ERROR at teardown of test_swallowed_in_a_child" in out
     assert out.count("tests must stay offline - this test (or a program it "
@@ -705,7 +707,7 @@ def test_a_cached_refusal_does_not_let_the_next_test_pass(tmp_path):
                               INNER_CACHED_TESTS, STOP_PAST_THE_GUARD)
     assert code == 1, out
     assert "past the guard" not in out, out
-    assert "3 passed, 3 errors" in out, out
+    assert re.search(r"3 passed, (\d+ warnings?, )?3 errors", out), out
     for name in ("test_asks_for_the_models",
                  "test_asks_again_while_the_refusal_is_cached",
                  "test_asks_whether_it_is_up_while_the_refusal_is_cached"):
