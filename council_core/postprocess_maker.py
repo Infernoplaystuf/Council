@@ -72,6 +72,9 @@ from typhon_plugin_api import trigger_script as ts
 COUNCIL = Path(__file__).resolve().parent.parent
 #: Model rounds at most: the first conversion and two fixes.
 MAX_ROUNDS = 3
+#: Rounds allowed while each one brings the converted trigger script closer
+#: to the original (the shadow camera's difference shrinks).
+MAX_ROUNDS_GROWING = 5
 #: Where made plugins are kept in the vault before they are installed.
 VAULT_DIR = "typhon_postprocess"
 #: The id prefix of a plugin made here.
@@ -432,11 +435,16 @@ def convert(source: str, chat: Chat, *, name: str = "",
             on_token: Optional[Callable[[str], None]] = None,
             should_stop: Optional[Callable[[], bool]] = None,
             say: Optional[Callable[[str], None]] = None,
-            max_rounds: int = MAX_ROUNDS) -> Conversion:
+            max_rounds: int = MAX_ROUNDS, target: str = "",
+            max_rounds_growing: int = MAX_ROUNDS_GROWING) -> Conversion:
     """Turn `source` into a contract script (or, with `description` and no
     source, write one). No model when it already follows the contract.
     `tester(script, contract)` returns '' when the script ran, else the
-    error to send back. Never raises for the model's faults."""
+    error to send back (a Mismatch, with its distance, when it differs
+    from the original: rounds then go on up to `max_rounds_growing` while
+    the distance shrinks). `target`: what the original does, measured on
+    the shadow camera, put in the first request. Never raises for the
+    model's faults."""
     say = say or (lambda _t: None)
     result = Conversion(original=source)
     if source.strip():
@@ -457,11 +465,15 @@ def convert(source: str, chat: Chat, *, name: str = "",
         return result
     messages: List[Dict[str, str]] = [
         {"role": "system", "content": system_prompt(kind)},
-        {"role": "user", "content": convert_request(source, name, kind)
-         if source.strip() else new_request(description, kind)}]
+        {"role": "user", "content": (convert_request(source, name, kind)
+         if source.strip() else new_request(description, kind)) + (
+             "\n\nWhat the original does, measured by running it:\n" +
+             target.strip() if target.strip() else "")}]
     last_problem = ""
+    last_distance: Optional[int] = None
+    allowed = max_rounds
     current = source
-    while result.rounds < max_rounds:
+    while result.rounds < allowed:
         if should_stop is not None and should_stop():
             result.problem = "stopped"
             return result
@@ -507,15 +519,27 @@ def convert(source: str, chat: Chat, *, name: str = "",
             result.problem = ("The same problem came back, so the model was "
                               "stopped:\n" + problem)
             return result
+        distance = getattr(problem, "distance", None)
+        if distance is not None and last_distance is not None and \
+                distance < last_distance:
+            allowed = max(allowed, min(max_rounds_growing,
+                                       result.rounds + 1))
+        last_distance = distance
         last_problem = problem
         result.problem = problem
+        # Only the last attempt and what is wrong with it: a small model's
+        # context (8K) holds the request and two rounds, not five.
+        del messages[2:]
         messages.append({"role": "assistant", "content": str(reply or "")})
         messages.append({"role": "user", "content": fix_request(problem)})
     return result
 
 
 def _gist(problem: str) -> str:
-    """A problem without its temporary paths, to tell when one repeats."""
+    """A problem without its temporary paths, to tell when one repeats (a
+    Mismatch whole: its first line is always the same)."""
+    if isinstance(problem, Mismatch):
+        return re.sub(r"\s+", " ", str(problem)).strip()
     first = (problem or "").strip().splitlines()[:1]
     return re.sub(r"\S*(?:pp_make|tmp|temp)\S*", "<tmp>",
                   first[0] if first else "", flags=re.I)
@@ -620,6 +644,105 @@ def try_script(script: str, contract: pp.Contract, *,
                 printed)
 
 
+class Mismatch(str):
+    """A tester's answer when the converted trigger script runs but does
+    not do what the original does (council_core.trigger_shadow): the text
+    for the model, and how many triggers differ."""
+    distance: int = 0
+
+    def __new__(cls, text: str, distance: int = 0) -> "Mismatch":
+        obj = super().__new__(cls, text)
+        obj.distance = int(distance)
+        return obj
+
+
+def _reads(tree: ast.AST, keys: set) -> Dict[str, List[ast.AST]]:
+    """Where each SETTINGS key is read (x["key"], x.get("key")), outside
+    the if __name__ == "__main__": block."""
+    mains = pp._main_blocks(tree) if isinstance(tree, ast.Module) else []
+    skip = {id(n) for m in mains for n in ast.walk(m)}
+    found: Dict[str, List[ast.AST]] = {k: [] for k in keys}
+    for node in ast.walk(tree):
+        if id(node) in skip:
+            continue
+        key = None
+        if isinstance(node, ast.Subscript) and isinstance(
+                node.slice, ast.Constant) and isinstance(node.slice.value,
+                                                         str):
+            key = node.slice.value
+        elif isinstance(node, ast.Call) and isinstance(
+                node.func, ast.Attribute) and node.func.attr == "get" and \
+                node.args and isinstance(node.args[0], ast.Constant) and \
+                isinstance(node.args[0].value, str):
+            key = node.args[0].value
+        if key in found:
+            found[key].append(node)
+    return found
+
+
+def unused_settings(source: str, contract: Any) -> List[str]:
+    """Settings that change nothing: never read outside the __main__
+    block, or only copied into a name that is never used. [] when it
+    cannot tell (the settings handed on whole, read by a computed key)."""
+    keys = {f.key for f in getattr(contract, "fields", ())}
+    if not keys:
+        return []
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    mains = pp._main_blocks(tree)
+    skip = {id(n) for m in mains for n in ast.walk(m)}
+    for node in ast.walk(tree):
+        if id(node) in skip:
+            continue
+        if isinstance(node, ast.Subscript) and not isinstance(
+                node.slice, ast.Constant) and isinstance(node.value,
+                                                         ast.Name) \
+                and node.value.id in ("settings", "s", "cfg", "config"):
+            return []                       # settings[some_name]
+        if isinstance(node, (ast.For, ast.comprehension)) and isinstance(
+                getattr(node, "iter", None), (ast.Name, ast.Call)):
+            it = node.iter
+            name = it.id if isinstance(it, ast.Name) else getattr(
+                getattr(it, "func", None), "value", None)
+            name = name.id if isinstance(name, ast.Name) else name
+            if name in ("settings", "s", "cfg", "config"):
+                return []                   # for k in settings
+    reads = _reads(tree, keys)
+    loads = {n.id for n in ast.walk(tree) if id(n) not in skip and
+             isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    parents = {id(c): n for n in ast.walk(tree)
+               for c in ast.iter_child_nodes(n)}
+    out = []
+    for key in sorted(keys):
+        used = False
+        for node in reads[key]:
+            parent = parents.get(id(node))
+            if isinstance(parent, ast.Assign) and len(parent.targets) == 1 \
+                    and isinstance(parent.targets[0], ast.Name) and \
+                    parent.value is node:
+                if parent.targets[0].id in loads:
+                    used = True
+                    break
+                continue
+            used = True
+            break
+        if not used:
+            out.append(f"the setting {key!r} changes nothing (it is never "
+                       f"used outside the __main__ block): remove it from "
+                       f"SETTINGS and SETTINGS_HELP (a camera setting "
+                       f"such as exposure or gain is set in Typhon's "
+                       f"camera window, not by the plugin), or use it as "
+                       f"the original did")
+    return out
+
+
+#: A check() answer about a file or folder, not a device: with the
+#: defaults it must not refuse Start for that.
+_PATHISH = re.compile(r"[/\\]|\b(folder|director|file|path|exist)", re.I)
+
+
 #: How a tester's answer starts when the script could not be run here
 #: because packages in its NEEDS are missing (convert stops: no model round
 #: can fix that).
@@ -643,17 +766,24 @@ def not_installed(contract: pp.Contract, python: str) -> str:
 def try_trigger(script: str, contract: pp.Contract, *, python: str = "",
                 seconds: float = TRIGGER_TEST_SECONDS,
                 local_network: bool = False,
-                stop: Optional[Any] = None) -> Tuple[str, str]:
+                stop: Optional[Any] = None,
+                shadow: Optional[Any] = None) -> Tuple[str, str]:
     """Run a trigger script as a run would, in a child process with no
     camera (simulated pictures for look()), for `seconds`, then Stop:
     ('' or the problem, what it printed and fired). A script that never
     fired is not a problem (the test has no real sensor), but it is said;
-    one that did not return within a second of Stop is."""
+    one that did not return within a second of Stop is. With `shadow`
+    (council_core.trigger_shadow.shadow_original of the user's original),
+    it is then run beside the original on the shadow camera: a difference
+    is a Mismatch. Settings that change nothing are a problem first."""
     if not isinstance(contract, ts.TriggerContract):
         contract = ts.read_trigger_contract(script)
     if not contract.ok:
         return ("It does not follow the contract:\n- " +
                 "\n- ".join(contract.problems), "")
+    unused = unused_settings(script, contract)
+    lint = ("Settings that change nothing:\n- " + "\n- ".join(unused)
+            if unused else "")
     python = python or pp.default_python()
     missing = not_installed(contract, python)
     if missing:
@@ -672,13 +802,70 @@ def try_trigger(script: str, contract: pp.Contract, *, python: str = "",
     if not result.fires and not result.error:
         said += ("\n(It fired nothing in the test: with no real sensor that "
                  "can be right. Try it in Typhon's window with its Test.)")
-    if result.error:
+    no_device = ""
+    if result.error and shadow is None:
         return f"Running it failed: {result.error}\n{printed}".strip(), said
-    if result.ended_in_time is False:
+    if result.error:
+        # With no device here (a serial port, a camera) a right copy fails
+        # this run; the shadow camera below, with its stand-ins, decides.
+        no_device = f"Running it with no device failed: {result.error}"
+        said = (said + "\n" + no_device).strip()
+    elif result.ended_in_time is False:
         return ("It did not return within 1 s after stopping() became "
                 "True: loop  while not stopping():  with short timeouts on "
                 "every read.\n" + printed).strip(), said
-    return "", said
+    problems = [lint] if lint else []
+    distance = len(unused)
+    differs = False
+    if shadow is not None:
+        from council_core import trigger_shadow
+        got = trigger_shadow.compare(shadow, script, contract.defaults(),
+                                     python=python, stop=stop)
+        said = (said + "\n" + got.text).strip()
+        if not got.ok:
+            problems.insert(0, got.text)
+            distance += got.distance
+            differs = True
+            if no_device:
+                problems.append(f"{no_device}\n{printed}".strip())
+        if got.check_refusal and _PATHISH.search(got.check_refusal):
+            problems.append(
+                f"check() refuses Start with the default settings: "
+                f"{got.check_refusal!r}. Only refuse for something the user "
+                f"must fix (a missing port or device); make folders "
+                f"yourself, and drop settings Typhon does not need.")
+            distance += 1
+    if not problems:
+        return "", said
+    text = "\n\n".join(problems)
+    return (Mismatch(text, distance) if differs or shadow is not None
+            else text), said
+
+
+MADE_ANYWAY = "MADE_ANYWAY.txt"
+
+
+def write_made_anyway(folder: Path, differences: str) -> Path:
+    """Keep, in a plugin made with Make anyway, how it differs from the
+    user's original on the shadow camera."""
+    path = Path(folder) / MADE_ANYWAY
+    text = ("This plugin was made with Make anyway: on the shadow camera "
+            "(council_core.trigger_shadow) it did not do what the original "
+            f"script does.\n\n{differences.strip()}\n")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    return path
+
+
+def model_size_b(name: str) -> Optional[float]:
+    """The size in billions of parameters a model's name says ("granite4.2:
+    8b", "gpt-oss-20b", "Phi-4-14B-Q4.gguf"), or None."""
+    found = re.findall(r"(?<![a-z0-9.])(\d+(?:\.\d+)?)\s*b(?![a-z])",
+                       str(name).lower().replace("_", "-"))
+    if not found:
+        found = re.findall(r"[-:](\d+(?:\.\d+)?)b\b", str(name).lower())
+    return float(found[-1]) if found else None
 
 
 def ids_for(name: str) -> Tuple[str, str, str]:

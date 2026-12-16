@@ -420,6 +420,22 @@ def source_checks(report: Report, fake: Any, m: Any) -> None:
                    f"{plugin.python()} ({said})")
         return
 
+    # A script whose own check() refuses the default settings here (its
+    # port or device is not on this PC) would only fail the run below for
+    # the same reason: say so, as Typhon would refuse Start.
+    with tempfile.TemporaryDirectory(prefix="ts_check_") as tmp:
+        refused, _error = ts.check_script(
+            plugin.script, plugin.contract, plugin.python(), plugin.values(),
+            Path(tmp), network=plugin.network)
+    if refused:
+        report.add(SKIP, f"its script for {TRIGGER_TEST_SECONDS:.0f} s with "
+                   f"no camera, then Stop (a child process)",
+                   f"its check() refuses the default settings on this PC: "
+                   f"{refused[:200]}")
+        refused_here = True
+    else:
+        refused_here = False
+
     def alone() -> str:
         with tempfile.TemporaryDirectory(prefix="ts_check_") as tmp:
             result = ts.run_test(plugin.script, plugin.contract,
@@ -432,8 +448,9 @@ def source_checks(report: Report, fake: Any, m: Any) -> None:
             "it did not return within 1 s of Stop: watch() must loop "
             "while not stopping()")
         return result.summary()
-    report.check(f"its script for {TRIGGER_TEST_SECONDS:.0f} s with no "
-                 f"camera, then Stop (a child process)", alone)
+    if not refused_here:
+        report.check(f"its script for {TRIGGER_TEST_SECONDS:.0f} s with no "
+                     f"camera, then Stop (a child process)", alone)
 
     def a_run() -> str:
         from council_core import triggered as tg

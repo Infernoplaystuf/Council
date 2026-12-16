@@ -924,6 +924,33 @@ tested one. **New from a description** with Kind **Trigger** writes one
 from scratch. Tick **A trigger script may reach the local network** for
 `"camera-link"`. Make plugin and Install work as in 11.1.
 
+**The shadow camera.** A 5 s run with no sensor cannot tell a right copy
+from a wrong one, so the maker also runs the user's *original* script,
+unchanged, on a shadow camera: stand-ins for `pypylon`, `cv2.VideoCapture`
+and `serial` (`council_core/trigger_shadow_files/`) on a virtual clock of
+30 s, which record every `ExecuteSoftwareTrigger()` and every picture the
+script keeps (`cv2.imwrite`, Pillow `save`, `PylonImage.Save`). Files the
+original polls are made to appear for the middle 10 s (and vanish when it
+deletes them); a script whose trigger comes from a serial port needs the
+**Serial sample** box (lines like `1.5 GO`). For a script that decides from
+pictures it is run again with 12-bit and colour pictures. The converted
+copy runs through the same scenes (`watch()` with the same clock and files,
+`look()` with the same pictures), and the two trigger timelines are
+compared within 0.06 s (frame numbers for picture scripts). The original's
+timeline goes into the first request to the model; each difference ("fires
+10 times, the copy fires 30", "the copy fires 2 at 9.0 s that the original
+does not"), each `SETTINGS` key the copy never reads, and a `check()` that
+refuses the default settings over a path or port go back to the model. It
+gets up to 3 rounds, and up to 5 while the differences keep shrinking.
+**Make plugin** stays blocked while the copy differs; **Make anyway** makes
+it and writes the differences into `MADE_ANYWAY.txt` in the plugin folder.
+Scripts using a library with no stand-in yet (DAQ, GPIO, Modbus, sockets)
+are tested as before and the window says they were not compared. The
+coder model's size is shown; under 14B a warning says to expect more
+rounds. `python tools/maker_bench.py --model ollama:<name>` runs the 8
+scripts in `tests/maker_bench/` through the maker and writes a pass-rate
+report (`report.md`), to compare coder models.
+
 **From a command line** (a Council checkout on `PYTHONPATH`):
 
 ```
@@ -937,7 +964,9 @@ python -m typhon_plugin_api.trigger_script test script.py [--seconds 10]
 plugin: the contract and manifest, the script for 3 s in a child process
 with no camera and back within 1 s of Stop, and a Triggered: snapshot run
 on the simulated camera from its source (a Start its `check()` refuses
-with the default settings passes, with the words shown). Exported apps
+with the default settings passes, with the words shown; such a refusal,
+a port or device not on this PC, also skips the 3 s run, which could only
+fail opening it). Exported apps
 carry the kit, and each approved trigger-script plugin is a tick box in
 Export app…, as in 11.1.
 

@@ -312,7 +312,10 @@ same list.
   child process and window; plugin API 1.2; the example
   `examples/typhon_plugins/example_trigger/`; `python -m
   typhon_plugin_api.trigger_script`; the same Build tab maker with its
-  Kind drop-down): `docs/typhon_camera_plugins.md` section 11.2.
+  Kind drop-down; the shadow camera comparing a converted trigger script
+  with the original on stand-in pypylon / cv2 / serial, `council_core/trigger_shadow.py`,
+  Make anyway, and the maker benchmark `tools/maker_bench.py` over
+  `tests/maker_bench/`): `docs/typhon_camera_plugins.md` section 11.2.
 - The Basler homography plugin (`typhon_plugins/homography/`: a dot-grid
   homography per camera, the corrected picture in its own window and, ticked,
   in the main view / pop-outs / Multicam tiles through the display-only view

@@ -103,6 +103,27 @@ class MakerActions:
             QMessageBox.StandardButton.Yes
 
 
+def coder_model_words() -> str:
+    """Which model converts, and a word when it is a small one."""
+    try:
+        from council_core import model_slots
+        cfg = model_slots.current()
+        slot = cfg.slots.get(model_slots.slot_for_role("coder"))
+        path = getattr(slot, "path", "") or ""
+    except Exception:                                     # noqa: BLE001
+        path = ""
+    if not path:
+        path = os.environ.get("COUNCIL_GGUF_PATH", "")
+    if not path:
+        return "Coder model: the Council's main model."
+    name = Path(path.split("ollama:", 1)[-1]).name
+    size = pm.model_size_b(name)
+    small = (f" It is a small model ({size:g}B): expect more rounds, and "
+             f"read the two sides before you install. 14B or more does "
+             f"better." if size is not None and size < 14 else "")
+    return f"Coder model: {name}.{small}"
+
+
 class PluginMaker(QDialog):
     """Typhon plugin from script…"""
 
@@ -121,6 +142,12 @@ class PluginMaker(QDialog):
         self._job: Optional[threading.Thread] = None
         self._done: Optional[Callable[[], None]] = None
         self._stop = threading.Event()
+        #: The original as the shadow camera saw it (trigger kind):
+        #: (original text, serial sample text) -> trigger_shadow.Shadow.
+        self._shadow_key: Optional[tuple] = None
+        self._shadow: Any = None
+        self._anyway = False
+        self.differences = ""
         col = QVBoxLayout(self)
 
         intro = QLabel(
@@ -194,6 +221,25 @@ class PluginMaker(QDialog):
         col.addLayout(row)
 
         row = QHBoxLayout()
+        self.serial_label = QLabel("Serial sample", self)
+        row.addWidget(self.serial_label)
+        self.serial_edit = QPlainTextEdit(self)
+        self.serial_edit.setObjectName("pm_serial")
+        self.serial_edit.setPlaceholderText(
+            "optional, for a script that reads a serial port: what the port "
+            "sends, one line per row, as 'seconds text' (1.5 GO) or just the "
+            "text (one a second). The original and the converted script are "
+            "then compared on it.")
+        self.serial_edit.setMaximumHeight(52)
+        row.addWidget(self.serial_edit, 1)
+        col.addLayout(row)
+
+        self.model_said = QLabel(coder_model_words(), self)
+        self.model_said.setObjectName("pm_model")
+        self.model_said.setWordWrap(True)
+        col.addWidget(self.model_said)
+
+        row = QHBoxLayout()
         row.addWidget(QLabel("Plugin name", self))
         self.name_edit = QLineEdit(self)
         self.name_edit.setObjectName("pm_name")
@@ -248,6 +294,13 @@ class PluginMaker(QDialog):
                                         self.convert)
         self.test_btn = self._add_button(row, "Test", self.test)
         self.make_btn = self._add_button(row, "Make plugin", self.make)
+        self.anyway_btn = self._add_button(row, "Make anyway",
+                                           self.make_anyway)
+        self.anyway_btn.setToolTip(
+            "Make the plugin although it does not do what your script does "
+            "on the shadow camera. The differences are kept in the plugin's "
+            "folder, MADE_ANYWAY.txt.")
+        self.anyway_btn.hide()
         self.install_btn = self._add_button(row, "Install into Typhon",
                                         self.install)
         self.stop_btn = self._add_button(row, "Stop", self.stop)
@@ -298,6 +351,8 @@ class PluginMaker(QDialog):
     def _show_kind(self) -> None:
         kind = self.kind()
         self.local_box.setEnabled(kind == pm.TRIGGER)
+        for widget in (self.serial_label, self.serial_edit):
+            widget.setVisible(kind == pm.TRIGGER)
         self.kind_said.setText(
             "makes a trigger-source plugin (Trigger from)"
             if kind == pm.TRIGGER else
@@ -330,10 +385,19 @@ class PluginMaker(QDialog):
         self._enable()
 
     def wait(self, seconds: float = 600.0) -> None:
-        """For tests: until the step running now has ended, then poll."""
-        if self._job is not None:
-            self._job.join(seconds)
-        self.poll()
+        """For tests: until the step running now has ended, then poll; and
+        so on while a step starts the next (Make: compare, then check)."""
+        import time as _time
+        end = _time.monotonic() + seconds
+        while True:
+            job = self._job
+            if job is not None:
+                job.join(max(0.0, end - _time.monotonic()))
+            self.poll()
+            if self._job is None or self._job is job or \
+                    _time.monotonic() >= end:
+                break
+        self.poll()                     # what the last step said
 
     def poll(self) -> None:
         with self._lock:
@@ -367,6 +431,8 @@ class PluginMaker(QDialog):
         self._show_kind()
         self.made = None
         self.checked_ok = False
+        self.differences = ""
+        self.anyway_btn.hide()
         self._show_settings()
         self._enable()
 
@@ -454,6 +520,29 @@ class PluginMaker(QDialog):
         return text or None
 
     # -- convert --------------------------------------------------------
+    # -- the shadow camera (trigger kind) -------------------------------
+    def shadow(self) -> Any:
+        """The original on the shadow camera (council_core.trigger_
+        shadow), run once per original and serial sample; None without an
+        original. Call from the work thread."""
+        if not self.original.strip():
+            return None
+        from council_core import trigger_shadow
+        key = (self.original, self.serial_edit.toPlainText())
+        if key != self._shadow_key:
+            self.say("Running your script on the shadow camera (pretend "
+                     "camera, virtual clock)…")
+            sample = trigger_shadow.parse_sample(key[1])
+            self._shadow = trigger_shadow.shadow_original(
+                self.original, serial=sample or None, stop=self._stop)
+            self._shadow_key = key
+            if self._shadow.comparable:
+                self.say(trigger_shadow.describe(self._shadow))
+            else:
+                self.say(f"Not compared with your script: "
+                         f"{self._shadow.why}.")
+        return self._shadow
+
     def convert(self) -> None:
         source = self.original
         description = self.description.toPlainText() \
@@ -476,7 +565,9 @@ class PluginMaker(QDialog):
             if kind == pm.TRIGGER:
                 problem, printed = pm.try_trigger(code, contract,
                                                   local_network=local,
-                                                  stop=self._stop)
+                                                  stop=self._stop,
+                                                  shadow=box.get("shadow"))
+                box["differs"] = isinstance(problem, pm.Mismatch)
             else:
                 problem, printed = pm.try_script(code, contract,
                                                  recording=sample,
@@ -485,11 +576,18 @@ class PluginMaker(QDialog):
             return problem
 
         def work() -> None:
+            target = ""
+            if kind == pm.TRIGGER and source.strip():
+                from council_core import trigger_shadow
+                box["shadow"] = self.shadow()
+                if box["shadow"] is not None:
+                    target = trigger_shadow.describe(box["shadow"])
             box["result"] = pm.convert(
                 source, self.actions.chat, name=name,
                 description=description, kind=kind, tester=tester,
                 on_token=on_token,
-                should_stop=self._stop.is_set, say=self.say)
+                should_stop=self._stop.is_set, say=self.say,
+                target=target)
             if tokens:
                 self.say("".join(tokens))
 
@@ -504,6 +602,8 @@ class PluginMaker(QDialog):
                     [k for _w, k in KIND_CHOICES].index(kind))
             if result.script:
                 self.after.setPlainText(result.script)
+                if isinstance(result.problem, pm.Mismatch):
+                    self.differences = str(result.problem)
                 if result.contract is not None and result.contract.ok and \
                         not self.name_edit.text().strip():
                     self.name_edit.setText(result.contract.name)
@@ -548,7 +648,8 @@ class PluginMaker(QDialog):
             if kind == pm.TRIGGER:
                 box["answer"] = pm.try_trigger(code, contract,
                                                local_network=local,
-                                               stop=self._stop)
+                                               stop=self._stop,
+                                               shadow=self.shadow())
             else:
                 box["answer"] = pm.try_script(code, contract,
                                               recording=sample,
@@ -557,12 +658,71 @@ class PluginMaker(QDialog):
         def done() -> None:
             problem, printed = box.get("answer", ("failed", ""))
             self.say(printed or problem)
+            self.differences = str(problem) if isinstance(
+                problem, pm.Mismatch) else ""
             self.status.setText(problem.splitlines()[0] if problem else
                                 "It ran. Make plugin when you are happy.")
         self._run(work, done)
 
     # -- make, check, install --------------------------------------------
+    def make_anyway(self) -> None:
+        """Make it although it differs from the original (D1): the
+        differences go into MADE_ANYWAY.txt in the plugin's folder."""
+        self._anyway = True
+        self.anyway_btn.hide()
+        self._make_now()
+
     def make(self) -> None:
+        """Make plugin. A trigger script is first run beside the original
+        on the shadow camera: if it does not do the same, it is not made
+        (Make anyway makes it all the same)."""
+        self._anyway = False
+        code = self.after.toPlainText()
+        if self.kind(code) != pm.TRIGGER or not self.original.strip():
+            self._make_now()
+            return
+        contract = pm.read(code, kind=pm.TRIGGER)
+        if not contract.ok:
+            self._make_now()           # package() says what is wrong
+            return
+        self.status.setText("Comparing it with your script on the shadow "
+                            "camera…")
+        box: dict = {}
+
+        def work() -> None:
+            shadow = self.shadow()
+            if shadow is None or not shadow.comparable:
+                box["problem"] = ""
+                return
+            unused = pm.unused_settings(code, contract)
+            from council_core import trigger_shadow
+            got = trigger_shadow.compare(shadow, code, contract.defaults(),
+                                         stop=self._stop)
+            problems = ([got.text] if not got.ok else []) + (
+                ["Settings that change nothing:\n- " +
+                 "\n- ".join(unused)] if unused else [])
+            box["problem"] = "\n\n".join(problems)
+
+        def done() -> None:
+            problem = box.get("problem")
+            if problem is None:
+                self.status.setText("The comparison could not run: see the "
+                                    "log.")
+                return
+            if problem:
+                self.differences = problem
+                self.say(problem)
+                self.status.setText(
+                    "Not made: it does not do what your script does on the "
+                    "shadow camera (see the log). Convert again, edit the "
+                    "right side, or press Make anyway.")
+                self.anyway_btn.show()
+                return
+            self.differences = ""
+            self._make_now()
+        self._run(work, done)
+
+    def _make_now(self) -> None:
         code = self.after.toPlainText()
         name = self.name_edit.text().strip()
         try:
@@ -574,6 +734,8 @@ class PluginMaker(QDialog):
             return
         self.made = folder
         self.checked_ok = False
+        if self._anyway and self.differences:
+            pm.write_made_anyway(folder, self.differences)
         self.say(f"Made {folder}")
         self.status.setText(f"Made {folder.name}. Checking it as Typhon "
                             f"would (a minute or so)…")
