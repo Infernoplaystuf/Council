@@ -198,6 +198,14 @@ set, gives it each frame. The built-in **Basler homography** feature
 to show a corrected picture while the saved pictures stay the camera's
 own. A camera plugin of yours can call `tap.attach(device)` the same way
 only if it is built in; a plugin from someone else gets none of this.
+Several built-ins can watch the same frames at once with `tap.watch(fn)`
+(`fn(tap, frame)` on the grab thread, keeping only a reference): the
+built-in **CXP pulse layers** feature (`typhon_plugins/cxp_layers/`, guide
+`docs/typhon_cxp_layers.md`, 16 December 2026) does, saving one folder of
+frames per layer started and stopped by pulses into a Basler CXP frame
+grabber. It reaches the grabber through the transport-layer node map of
+the camera Typhon holds open (`GetTLNodeMap()`), sets only the grabber's
+trigger input and puts it back at Disarm.
 
 **Threads and time limits.** `activate`, `deactivate` and `discover` run on
 the UI thread, so keep them quick (`discover` may take a second or two).
