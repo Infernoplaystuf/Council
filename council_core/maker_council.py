@@ -68,6 +68,11 @@ Check that the COPY decides and computes exactly as the ORIGINAL: the same
 thresholds, counts, timings, units, scaling of pixel values (uint8 /
 uint16), what it skips, what it writes, and the same default values.
 
+These are MEANT to change and are never a PROBLEM: command-line options
+(argparse, sys.argv), input() and hard-coded values becoming SETTINGS;
+folders becoming the recording / output given to it; print() becoming
+report(); windows, plots shown and the main() wrapper going away.
+
 Answer ONLY with lines like these, at most 6:
 PROBLEM: <what the copy does differently> (copy line N)
 QUESTION: <one question for the Coder>
@@ -122,13 +127,21 @@ def parse(reply: str) -> Tuple[bool, List[str], List[str]]:
         line = re.sub(r"^[\s>*\-•\d.)#]*", "", raw).replace("**", "").strip()
         head, _, rest = line.partition(":")
         word = head.strip().upper()
-        if word == "PROBLEM" and rest.strip():
+        if word == "PROBLEM" and not _nothing(rest):
             problems.append(rest.strip())
-        elif word == "QUESTION" and rest.strip():
+        elif word == "QUESTION" and not _nothing(rest):
             questions.append(rest.strip())
+        elif word in ("PROBLEM", "QUESTION"):
+            agree = True        # "PROBLEM: None": nothing found
         elif re.fullmatch(r"AGREE[.!]?", line.strip().upper()):
             agree = True
     return agree and not problems, problems, questions
+
+
+def _nothing(text: str) -> bool:
+    """A PROBLEM or QUESTION line that says there is none."""
+    return re.fullmatch(r"\s*(none|nothing|n/?a|no( problems?| questions?)?"
+                        r"|-+)?[\s.!]*(found)?[\s.!]*", text, re.I) is not None
 
 
 def _numbered(code: str) -> str:

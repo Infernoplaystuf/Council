@@ -239,3 +239,14 @@ def test_the_bench_skeptic_leads_to_a_kept_fix(tmp_path):
     md = bench().report([row], "coder", "skeptic")
     assert "Before the Skeptic's review: 0 of 1" in md and "fixed it" in md
     assert (tmp_path / "pp_bright_pixels_review.md").is_file()
+
+
+def test_a_problem_line_that_says_none_is_agreement():
+    """Phi-4 Mini answered "PROBLEM: None" (bench, 16 Dec 2026)."""
+    assert mc.parse("PROBLEM: None")[0]
+    assert mc.parse("PROBLEM: none found.\nQUESTION: N/A")[0]
+    assert not mc.parse("PROBLEM: None of the frames are skipped")[0]
+
+
+def test_the_skeptic_is_told_what_is_meant_to_change():
+    assert "argparse" in mc.SYSTEM and "never a PROBLEM" in mc.SYSTEM
