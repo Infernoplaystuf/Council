@@ -547,6 +547,21 @@ The same folder, manifest, review and approval apply to:
   pick also shows numpy arrays used with no `import numpy` (their own
   methods: `astype`, `copy`, `max`, `tobytes`, comparisons and `+=`), and
   PNG and TIFF written with `zlib` and `struct`.
+  Its start-to-stop windows (15 December 2026) show how a feature plugin
+  watches a camera's input line with no core change: the camera's
+  `CameraHandle.facet("hardware_trigger")` gives `lines()`,
+  `states([line])` (True high, False low, None unknown) and
+  `watch([line], fire, edge)`, a started watcher whose `fire(line)` runs on
+  its own thread once per edge until `stop()`. `edge` is `"RisingEdge"`,
+  `"FallingEdge"` or `"AnyEdge"`. A Basler counts the edges with a free
+  counter of its own where it has one (a pulse is never missed), else
+  reads the line's level every 2 ms (the watcher's `note` says so).
+  Buffer and pick watches `"AnyEdge"`, turns its window on and off at each
+  edge, and checks the level every 0.1 s to put the window right if an
+  edge was missed. Facets are for built-in camera plugins' cameras; a
+  camera with none gives `None`. A window's frames go to the saver thread
+  one by one as they come (`Saver.put_call`), so they are written and added
+  to the max and sum without the window being held in memory.
   The built-in Layer defects (`typhon_plugins/layer_defects/`, guide
   `docs/typhon_layer_defects.md`) is a panel, datasets and run-hooks
   feature whose numpy, scipy and scikit-learn code is in
