@@ -397,3 +397,22 @@ def test_a_reply_with_no_function_is_still_no_code():
         "the reply holds no ```python block"
     assert pm.code_from_reply("I cannot do that.")[1] == \
         "the reply holds no ```python block"
+
+
+# -- NEEDS written as import names (Granite, webcam_motion, 16 Dec 2026) ----
+def test_needs_written_as_an_import_name_is_a_contract_problem():
+    script = text("webcam_motion", "reference.py")
+    bad = script.replace('"opencv-python"', '"cv2"')
+    assert bad != script
+    problems = ts.read_trigger_contract(bad).problems
+    assert any("NEEDS lists 'cv2'" in p and "'opencv-python'" in p
+               for p in problems), problems
+    assert ts.read_trigger_contract(script).ok
+
+
+def test_any_opencv_build_meets_opencv_python():
+    pytest.importorskip("cv2")
+    from typhon_plugin_api import postprocess as pp
+    missing, _said = pp.check_needs(sys.executable, ("opencv-python",),
+                                    fresh=True)
+    assert missing == []

@@ -660,7 +660,10 @@ The rules:
    library only) gives the same object outside Typhon.
 4. `report(text, fraction)` drives the window's progress bar; `print()`
    goes into the window's output pane.
-5. `NEEDS` lists pip package names, `"a|b"` for either. Typhon checks them
+5. `NEEDS` lists pip package names, `"a|b"` for either. An import name
+   whose pip name differs (`"cv2"`, `"PIL"`, `"serial"`) breaks the
+   contract. Any OpenCV build (`opencv-python`, `-headless`, `-contrib`)
+   meets `"opencv-python"`. Typhon checks them
    in the chosen Python before each run and says what to install. It never
    installs anything. Leave them **out** of `plugin.json`'s `"python"`,
    which is checked against Typhon's own Python.
