@@ -89,6 +89,7 @@ TYPHON_FILES = (
     "tests/test_typhon_multicamera.py",
     "tests/test_typhon_layouts.py",                  # Layout dropdown
     "tests/test_openeb_install.py",
+    "tests/test_runs_without_metavision.py",
     "tests/test_raw_pictures.py",
     "tests/test_typhon_prophesee_settings_log.py",   # EVK4 settings log
     "tests/test_typhon_prophesee_view_check.py",     # density view, check
@@ -148,6 +149,10 @@ BRANCH_GLOBS = (
 
 #: Test files that name a Typhon word but are not Typhon tests, and why.
 NOT_GATED: Dict[str, str] = {
+    "tests/test_requirements_complete.py":
+        "names Typhon only in its list of packages that requirements.txt "
+        "cannot install (the Metavision SDK); tests requirements.txt, not "
+        "Typhon",
     "tests/test_var_graph.py":
         "uses frame_timing.py's name as a sample script's; tests the "
         "variable graph, not Typhon",
