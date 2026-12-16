@@ -411,7 +411,7 @@ class TyphonLayouts(QObject):
             self._inner.append((widget, widget.isHidden()))
             widget.hide()
 
-    def _button(self, text: str, fn: Callable[[], Any],
+    def _new_button(self, text: str, fn: Callable[[], Any],
                 tip: str = "") -> QPushButton:
         b = QPushButton(text, self.host)
         _theme(b)
@@ -589,12 +589,13 @@ class TyphonLayouts(QObject):
         """ROI and crop box as one: the box, what to do with it."""
         card = _Card(title, parent)
         canvas = self._w("canvas")
-        draw = self._button("Draw", getattr(canvas, "arm_roi", lambda: None),
+        draw = self._new_button("Draw",
+                                getattr(canvas, "arm_roi", lambda: None),
                             "The next drag on the picture draws the box")
-        zoom = self._button("Zoom", getattr(canvas, "apply_roi",
+        zoom = self._new_button("Zoom", getattr(canvas, "apply_roi",
                                             lambda: None),
                             "Show only the box in the view")
-        clear = self._button("Clear", getattr(canvas, "clear_roi",
+        clear = self._new_button("Clear", getattr(canvas, "clear_roi",
                                               lambda: None),
                              "Back to the whole picture")
         roi = self._take("roi")
