@@ -357,13 +357,7 @@ def code_from_reply(reply: str, before: str = "") -> Tuple[str, str]:
                     return "", f"an edit could not be applied: {edit.error}"
                 text = text[:edit.start] + edit.new + text[edit.end:]
             return text, ""
-    good = []
-    for code in blocks:
-        try:
-            ast.parse(code)
-        except SyntaxError:
-            continue
-        good.append(code)
+    good = [code for code in blocks if _compiles(code)]
     if good:
         return max(good, key=len).rstrip() + "\n", ""
     if blocks:
@@ -372,6 +366,16 @@ def code_from_reply(reply: str, before: str = "") -> Tuple[str, str]:
     if cut:
         return cut, ""
     return "", "the reply holds no ```python block"
+
+
+def _compiles(code: str) -> bool:
+    """Whether `code` compiles: ast.parse alone lets through errors such as
+    a 'break' outside a loop, which then fail only when it runs."""
+    try:
+        compile(code, "<reply>", "exec", dont_inherit=True)
+    except (SyntaxError, ValueError):
+        return False
+    return True
 
 
 _OPEN_FENCE = re.compile(r"```[ \t]*(?:python|py)[ \t]*\n", re.I)
@@ -392,10 +396,9 @@ def _cut_off(reply: str) -> str:
             break
         # A cut line or an unfinished block stops it parsing; so does a
         # trailing  if ...:  with no body yet.
-        try:
-            tree = ast.parse(code)
-        except SyntaxError:
+        if not _compiles(code):
             continue
+        tree = ast.parse(code)
         if any(isinstance(n, ast.FunctionDef) for n in tree.body):
             return code + "\n"
         return ""
@@ -515,8 +518,10 @@ def convert(source: str, chat: Chat, *, name: str = "",
             return result
         result.rounds += 1
         result.used_model = True
+        more = (", more while it gets closer"
+                if target.strip() and allowed < max_rounds_growing else "")
         say(f"Asking the coder model (round {result.rounds} of "
-            f"{max_rounds})…")
+            f"{allowed}{more})…")
         try:
             reply = chat(messages, on_token=on_token, should_stop=should_stop)
         except Exception as exc:                          # noqa: BLE001

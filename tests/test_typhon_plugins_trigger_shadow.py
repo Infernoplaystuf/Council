@@ -416,3 +416,12 @@ def test_any_opencv_build_meets_opencv_python():
     missing, _said = pp.check_needs(sys.executable, ("opencv-python",),
                                     fresh=True)
     assert missing == []
+
+
+def test_a_break_outside_a_loop_is_not_valid_python():
+    """ast.parse accepts it; it failed only on the shadow camera (Granite,
+    Basler timer, 16 Dec 2026)."""
+    reply = "```python\ndef watch(settings, fire, stopping, report=print):\n" \
+            "    break\n```"
+    assert pm.code_from_reply(reply)[1] == \
+        "the code in the reply is not valid Python"
