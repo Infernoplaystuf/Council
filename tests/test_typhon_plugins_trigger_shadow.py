@@ -345,6 +345,7 @@ def test_the_window_will_not_make_a_plugin_that_differs(qapp, tmp_path):
 
 # -- the benchmark tool ------------------------------------------------------
 def test_the_bench_passes_a_right_reply_and_keeps_every_reply(tmp_path):
+    pytest.importorskip("serial")     # the copy NEEDS pyserial to be run
     sys.path.insert(0, str(ROOT / "tools"))
     try:
         import maker_bench
@@ -425,3 +426,27 @@ def test_a_break_outside_a_loop_is_not_valid_python():
             "    break\n```"
     assert pm.code_from_reply(reply)[1] == \
         "the code in the reply is not valid Python"
+
+
+def test_the_bench_says_not_tested_when_a_package_is_missing(tmp_path,
+                                                             monkeypatch):
+    """Windows CI has no pyserial: that is not the model's failure."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        import maker_bench
+    finally:
+        sys.path.remove(str(ROOT / "tools"))
+    from typhon_plugin_api import postprocess as pp
+    real = pp.check_needs
+
+    def no_pyserial(python, needs, fresh=False):
+        missing, said = real(python, tuple(n for n in needs
+                                           if n != "pyserial"), fresh)
+        return missing + [n for n in needs if n == "pyserial"], said
+    monkeypatch.setattr(pp, "check_needs", no_pyserial)
+    right = "```python\n" + text("serial_go", "reference.py") + "```"
+    row = maker_bench.run_one(BENCH / "serial_go",
+                              lambda messages, **kw: right, tmp_path,
+                              say=lambda _line: None)
+    assert row["verdict"] in ("not tested", "not compared"), row
+    assert "Passed 0 of 0" in maker_bench.report([row], "test")

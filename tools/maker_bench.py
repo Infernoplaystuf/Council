@@ -189,6 +189,10 @@ def run_one(folder: Path, chat: Callable[..., str], out: Path,
                                                encoding="utf-8")
     if not comparable:
         verdict = "not compared"
+    elif result.untested:
+        # The packages it needs are not installed in this Python: neither
+        # the model's fault nor a pass.
+        verdict = "not tested"
     elif result.ok:
         verdict = "passed"
     else:
@@ -227,14 +231,16 @@ def _review_words(r: Dict[str, Any]) -> str:
 
 def report(rows: List[Dict[str, Any]], model: str,
            reviewer: str = "") -> str:
-    compared = [r for r in rows if r["verdict"] != "not compared"]
+    compared = [r for r in rows
+                if r["verdict"] not in ("not compared", "not tested")]
     passed = [r for r in compared if r["verdict"] == "passed"]
     lines = ["# Script-to-plugin maker benchmark", "",
              f"Coder model: {model or 'the Council coder model'}."
              + (f" Skeptic (second opinion): {reviewer}." if reviewer
                 else ""),
              f"Passed {len(passed)} of {len(compared)} compared scripts "
-             f"({len(rows) - len(compared)} not compared)."]
+             f"({len(rows) - len(compared)} not compared or not tested "
+             f"here)."]
     if reviewer:
         before = sum(r.get("before_review") == "passed" for r in compared)
         lines.append(f"Before the Skeptic's review: {before} of "
