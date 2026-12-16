@@ -329,6 +329,10 @@ same list.
 - The Speech tab transcribing a video or audio file to Markdown or text
   (faster-whisper in a child process, GPU then CPU, saved beside the file,
   Download model on press): `docs/handoff/speech_transcribe_files_2026-11-20.md`.
+- Typhon's Layout dropdown (Classic plus four calmer layouts A-D of the same
+  wireframe widgets, ROI and crop box as one Region, the choice in
+  `typhon_layout.json`; `council_qt/widgets/typhon_layouts.py`):
+  `docs/handoff/typhon_layouts_2026-12-16.md`.
 - The Council rebuilding Typhon (layout, wiring and the hand-built widgets,
   each graded apart; `run_typhon_recreate.py`, the oracle stub, the report):
   `docs/handoff/typhon_recreate_2026-10-22.md`.
