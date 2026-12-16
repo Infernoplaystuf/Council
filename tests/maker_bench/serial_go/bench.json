@@ -1,0 +1,1 @@
+{"note": "A GO line on a serial port, at most one trigger per 0.5 s", "serial": [[1.0, "GO"], [2.0, "GO"], [2.3, "GO"], [5.0, "GO"], [5.1, "GO"], [8.0, "GO"], [9.0, "NOISE"], [12.0, "GO"], [12.6, "go"], [20.0, "GO"]]}

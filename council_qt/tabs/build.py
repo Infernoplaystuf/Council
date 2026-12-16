@@ -523,8 +523,10 @@ class BuildTab(ViewHelpers, QWidget):
         path = getattr(doc, "path", None)
         if path is not None and str(path).lower().endswith(".py"):
             start = str(path)
+        from council_core import maker_council
         actions = MakerActions(
             self.actions.vault_dir, self.actions.chat,
+            skeptic=maker_council.role_chat("skeptic"),
             open_folder=lambda folder: self.say(
                 f"The plugin is in {folder}: Open folder… to see its files."))
         self.maker = PluginMaker(actions, script=start, parent=self)

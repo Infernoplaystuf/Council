@@ -381,6 +381,7 @@ def read_parts(source: Any, filename: str = "script.py") -> Parts:
         needs = _texts(names.get("NEEDS"), "NEEDS")
     except ContractError as exc:
         problems.append(str(exc))
+    problems.extend(import_names_in_needs(needs))
     problems.extend(undefined_names(tree))
     problems.extend(unlisted_imports(tree, needs))
     return Parts(tree, name, description, names, fields, needs, problems)
@@ -393,6 +394,25 @@ PIP_NAMES = {"cv2": "opencv-python", "PIL": "pillow", "serial": "pyserial",
              "dateutil": "python-dateutil", "bs4": "beautifulsoup4",
              "pyfirmata": "pyFirmata", "win32api": "pywin32",
              "win32com": "pywin32", "Crypto": "pycryptodome"}
+
+
+def import_names_in_needs(needs: Iterable[str]) -> List[str]:
+    """A problem for each NEEDS entry written as its import name where its
+    pip name differs ("cv2" for "opencv-python"): pip cannot install it
+    under that name, and Typhon would say it is never installed."""
+    out = []
+    for need in needs:
+        for alt in str(need).split("|"):
+            name = re.split(r"[<>=!~\[; ]", alt.strip(), maxsplit=1)[0]
+            if name in PIP_NAMES and _norm(name) != _norm(PIP_NAMES[name]):
+                out.append(f"NEEDS lists {name!r}, the name it is imported "
+                           f"by: write its pip name {PIP_NAMES[name]!r}")
+    return out
+
+
+#: Builds of the same package any one of which will do for the others.
+SAME_PACKAGE = ("opencv-python", "opencv-python-headless",
+                "opencv-contrib-python", "opencv-contrib-python-headless")
 
 
 def _norm(name: str) -> str:
@@ -746,9 +766,13 @@ _NEEDS_CODE = (
     "except ImportError:\n"
     "    metadata = None\n"
     "missing = []\n"
+    "same = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []\n"
     "for need in json.loads(sys.argv[1]):\n"
     "    found = False\n"
-    "    for name in need.split('|'):\n"
+    "    names = need.split('|')\n"
+    "    if any(n.strip().lower() in same for n in names):\n"
+    "        names = names + same\n"
+    "    for name in names:\n"
     "        try:\n"
     "            metadata.distribution(name.strip())\n"
     "            found = True\n"
@@ -784,7 +808,8 @@ def check_needs(python: str, needs: Tuple[str, ...], fresh: bool = False
     from council_core import child_proc
 
     done = child_proc.run([python, "-I", "-c", _NEEDS_CODE,
-                           json.dumps(list(needs))],
+                           json.dumps(list(needs)),
+                           json.dumps(list(SAME_PACKAGE))],
                           env=child_proc.child_env(), timeout=60, retries=0,
                           commit_wait=0.0)    # a one-line question: no wait
     try:
