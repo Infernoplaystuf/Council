@@ -13,6 +13,11 @@ likes the best").
     D         one toolbar over a full-width view; Region, Presets,
               Cameras and Review open as pop-overs, the settings tabs in
               a drawer on the right, a status bar at the bottom
+    E, G      modern dark look: icon rail + inspector with pinned
+              plugins; filmstrip + inspector with a Plugins tab
+    I J L O S modern dark layouts built to hold any number of plugins
+              (round 3): launcher grid, Ctrl+K palette, dock tabs, chips
+              per camera, card stack — see typhon_plugin_hub
 
 WHAT IT DOES NOT DO. It never makes a widget, a port or a handler of its
 own for anything the window already has: every layout MOVES the
@@ -49,10 +54,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QIcon, QImage, QPainter, QPixmap, QResizeEvent
+from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QKeySequence,
+                           QPainter, QPixmap, QResizeEvent, QShortcut)
 from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QGridLayout,
-                               QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QSizePolicy, QStackedWidget, QTabBar,
+                               QHBoxLayout, QLabel, QMenu, QPushButton,
+                               QScrollArea, QSizePolicy, QSplitter,
+                               QStackedWidget, QTabBar, QTabWidget,
                                QToolButton, QVBoxLayout, QWidget)
 
 #: (key, what the dropdown says), in the dropdown's order.
@@ -62,11 +69,17 @@ LAYOUTS: Tuple[Tuple[str, str], ...] = (
     ("dock", "B · Big view + dock"),
     ("steps", "C · Set up / Capture / Review"),
     ("toolbar", "D · Toolbar + full view"),
-    ("rail", "E · Icon rail + inspector (dark)"),
-    ("film", "G · Inspector + filmstrip (dark)"),
+    ("rail", "E · Icon rail + pinned plugins (dark)"),
+    ("film", "G · Filmstrip + Plugins tab (dark)"),
+    ("launcher", "I · Plugin launcher grid (dark)"),
+    ("palette", "J · Ctrl+K command palette (dark)"),
+    ("docktabs", "L · Plugins as dock tabs (dark)"),
+    ("chips", "O · Plugin chips per camera (dark)"),
+    ("cards", "S · Plugin card stack (dark)"),
 )
 #: Layouts drawn in the modern dark look.
-DARK_LAYOUTS = ("rail", "film")
+DARK_LAYOUTS = ("rail", "film", "launcher", "palette", "docktabs", "chips",
+                "cards")
 KEYS = tuple(k for k, _ in LAYOUTS)
 STORE_FILE = "typhon_layout.json"
 ENV = "TYPHON_LAYOUT"
@@ -153,15 +166,56 @@ def load_choice(setup_path: Optional[Path]) -> str:
     return key if key in KEYS else "classic"
 
 
-def save_choice(setup_path: Optional[Path], key: str) -> None:
+def _read_store(setup_path: Optional[Path]) -> Dict[str, Any]:
+    path = _store_path(setup_path)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8")) if path else {}
+    except Exception:                                     # noqa: BLE001
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _write_store(setup_path: Optional[Path], doc: Dict[str, Any]) -> None:
     path = _store_path(setup_path)
     if path is None:
         return
+    tmp = path.with_name(path.name + ".tmp")
     try:
-        path.write_text(json.dumps({"layout": key}, indent=1) + "\n",
-                        encoding="utf-8")
+        tmp.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
     except OSError:
         pass
+
+
+def save_choice(setup_path: Optional[Path], key: str) -> None:
+    """The layout chosen; what else the file keeps (pins, cards, open
+    tabs) stays."""
+    doc = _read_store(setup_path)
+    doc["layout"] = key
+    _write_store(setup_path, doc)
+
+
+class _Store:
+    """The rest of typhon_layout.json: the plugin layouts' pins, cards,
+    dock tabs and recent commands (typhon_plugin_hub)."""
+
+    def __init__(self, setup_path: Optional[Path]) -> None:
+        self.setup_path = setup_path
+        #: Kept in memory too, so a window without a setup file works.
+        self._mem: Dict[str, Any] = {}
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key in self._mem:
+            return self._mem[key]
+        return _read_store(self.setup_path).get(key, default)
+
+    def put(self, key: str, value: Any) -> None:
+        self._mem[key] = value
+        if self.setup_path is None:
+            return
+        doc = _read_store(self.setup_path)
+        doc[key] = value
+        _write_store(self.setup_path, doc)
 
 
 # ======================================================================
@@ -316,6 +370,36 @@ ICONS = {
                '<circle cx="18" cy="18" r="2"/>',
     "stack": '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>',
     "pulse": '<path d="M3 12h4l2-6 4 12 2-6h6"/>',
+    "trig": '<path d="M4 17h4V7h4v10h4V7h4"/>',
+    "bolt": '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
+    "plc": '<rect x="4" y="5" width="16" height="14" rx="2"/>'
+           '<path d="M8 9h2M8 13h2M14 9h2M14 13h2"/>',
+    "layers": '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/>'
+              '<path d="M3 16l9 5 9-5"/>',
+    "buffer": '<rect x="3" y="6" width="5" height="12" rx="1"/>'
+              '<rect x="10" y="6" width="5" height="12" rx="1"/>'
+              '<rect x="17" y="6" width="4" height="12" rx="1"/>',
+    "warp": '<path d="M4 6l16-2v16L4 18z"/><path d="M4 12h16M12 4v16"/>',
+    "lens": '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/>',
+    "brain": '<path d="M9 4a3 3 0 00-3 3 3 3 0 00-2 5 3 3 0 002 5 3 3 0 006 0'
+             'V4zM15 4a3 3 0 013 3 3 3 0 012 5 3 3 0 01-2 5 3 3 0 01-6 0"/>',
+    "chart": '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    "defect": '<rect x="4" y="4" width="16" height="16" rx="2"/>'
+              '<circle cx="10" cy="10" r="1.5"/><circle cx="15" cy="14" r="2"/>',
+    "eye": '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/>'
+           '<circle cx="12" cy="12" r="3"/>',
+    "code": '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>',
+    "puzzle": '<path d="M9 3h6v4a2 2 0 104 0h2v6h-4a2 2 0 100 4h4v4h-6v-4a2 2'
+              ' 0 10-4 0v4H3v-6h4a2 2 0 100-4H3V7h6z"/>',
+    "grid": '<rect x="4" y="4" width="6" height="6" rx="1"/>'
+            '<rect x="14" y="4" width="6" height="6" rx="1"/>'
+            '<rect x="4" y="14" width="6" height="6" rx="1"/>'
+            '<rect x="14" y="14" width="6" height="6" rx="1"/>',
+    "more": '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/>'
+            '<circle cx="19" cy="12" r="1.3"/>',
+    "search": '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
+    "plus": '<path d="M12 5v14M5 12h14"/>',
+    "pop": '<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>',
 }
 
 
@@ -464,11 +548,23 @@ class TyphonLayouts(QObject):
     """The Layout dropdown and the five arrangements of one window."""
 
     def __init__(self, app: QWidget, setup_path: Optional[Path] = None,
-                 tiles: Any = None) -> None:
+                 tiles: Any = None,
+                 camera: Optional[Callable[[], Any]] = None) -> None:
         super().__init__(app)
         self.app = app
         self.setup_path = setup_path
         self.tiles = tiles
+        #: The camera on show: a dict with name, label and kind ("frame"
+        #: or "event"), or None (layout O's chips).
+        self.camera_fn = camera
+        from council_qt.widgets.typhon_plugin_hub import PluginHub
+        self.store = _Store(setup_path)
+        #: Where the plugins live in the modern layouts.
+        self.hub = PluginHub(app, self.store)
+        #: The layout's own way to show a plugin asked for (None: its
+        #: window).
+        self._focus_fn: Optional[Callable[[str], bool]] = None
+        self._timers: List[QTimer] = []
         self.current = "classic"
         self.host: Optional[QWidget] = None
         #: Wireframe widgets a layout moved or hid: (widget, hidden before,
@@ -606,6 +702,12 @@ class TyphonLayouts(QObject):
         if self.host is None:
             return
         app = self.app
+        # Borrowed plugin panels go home before the host goes.
+        self.hub.stop()
+        self._focus_fn = None
+        for timer in self._timers:
+            timer.stop()
+        self._timers = []
         for pop in self._popups:
             pop.hide()
         self.combo.setParent(app)
@@ -671,6 +773,8 @@ class TyphonLayouts(QObject):
             self._hide_inner(getattr(canvas, name, None))
         self._hide_inner(getattr(app, TRIGGER_NOTE, None))
         getattr(self, f"_build_{key}")(root)
+        if key in DARK_LAYOUTS:
+            self.hub.start(self._focus_fn)
         for widget, hidden, _kept in self._taken:
             if widget.parentWidget() is not app:
                 widget.setVisible(not hidden and not any(
@@ -1150,6 +1254,18 @@ QFrame#tyBar {{ background-color: {d['bg']};
 QFrame#tyStatusBar {{ background-color: #0b0e11;
   border-top: 1px solid {d['line']}; }}
 QFrame#tyStatusBar QLabel {{ color: {d['muted']}; }}
+QTabWidget#tyDock::pane {{ border-top: 1px solid {d['line']};
+  background-color: {d['panel']}; }}
+QTabWidget#tyDock QTabBar::tab {{ background: {d['tab']};
+  color: {d['muted']}; padding: 6px 12px; border: 1px solid {d['line']};
+  border-bottom: none; border-radius: 0px; margin-right: 2px;
+  border-top-left-radius: 7px; border-top-right-radius: 7px; }}
+QTabWidget#tyDock QTabBar::tab:selected {{ background: {d['panel']};
+  color: #ffffff; }}
+QTabWidget#tyDock QToolButton {{ background-color: {d['button']};
+  color: {d['text']}; border: 1px solid {d['line']}; border-radius: 6px;
+  padding: 3px 8px; }}
+QFrame#tyChips QPushButton {{ border-radius: 13px; padding: 3px 11px; }}
 QToolButton#tyRailButton {{ border: none; border-radius: 9px;
   background: transparent; }}
 QToolButton#tyRailButton:checked {{ background-color: #1f8a96; }}
@@ -1285,9 +1401,39 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
         pbox.addWidget(self._checks(page, title=""), 1)
         pages.append(("pulse", "Checks", page))
         buttons: List[QToolButton] = []
+        # U: the pinned plugins below the sections, each opening its panel
+        # in the inspector, and More (every plugin, search, pins).
+        plug_page = QWidget(stack)
+        pp = QVBoxLayout(plug_page)
+        pp.setContentsMargins(0, 0, 0, 0)
+        pp.setSpacing(8)
+        pop_out = QPushButton("Pop out", plug_page)
+        pop_out.setIcon(_icon("pop"))
+        pop_out.setToolTip("Open this plugin in its own window")
+        pp.addLayout(_row("stretch", pop_out))
+        plug_area = QScrollArea(plug_page)
+        plug_area.setWidgetResizable(True)
+        plug_area.setFrameShape(QFrame.Shape.NoFrame)
+        # The panel sits in our holder: a scroll area deletes what it holds.
+        plug_holder = QWidget(plug_area)
+        plug_box = QVBoxLayout(plug_holder)
+        plug_box.setContentsMargins(0, 0, 0, 0)
+        plug_area.setWidget(plug_holder)
+        pp.addWidget(plug_area, 1)
+        shown: Dict[str, Any] = {"pid": None}
+        plug_buttons: Dict[str, QToolButton] = {}
+
+        def let_go() -> None:
+            if shown["pid"] is not None:
+                self.hub.give_back(shown["pid"])
+                shown["pid"] = None
+            for b in plug_buttons.values():
+                b.setChecked(False)
+            inspector.setFixedWidth(340)
 
         def pick(index: int) -> None:
             same = inspector.isVisible() and stack.currentIndex() == index
+            let_go()
             for i, b in enumerate(buttons):
                 b.setChecked(i == index and not same)
             if same:
@@ -1297,6 +1443,36 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
                 title.setText(pages[index][1])
                 inspector.show()
             self._after()
+
+        def show_plugin(pid: str) -> bool:
+            if shown["pid"] == pid and inspector.isVisible() and \
+                    stack.currentWidget() is plug_page:
+                let_go()
+                inspector.hide()
+                self._after()
+                return True
+            let_go()
+            entry = self.hub.entry(pid)
+            panel = self.hub.borrow(pid, plug_holder)
+            if entry is None or panel is None:
+                return False
+            plug_box.addWidget(panel)
+            shown["pid"] = pid
+            for b in buttons:
+                b.setChecked(False)
+            if pid in plug_buttons:
+                plug_buttons[pid].setChecked(True)
+            stack.setCurrentWidget(plug_page)
+            title.setText(entry.name)
+            inspector.setFixedWidth(max(340, min(
+                520, panel.sizeHint().width() + 30)))
+            inspector.show()
+            self._after()
+            return True
+
+        pop_out.clicked.connect(lambda _c=False: (
+            self.hub.pop_out(shown["pid"]) if shown["pid"] else None,
+            shown.update(pid=None), pick(2)))
 
         for i, (icon, name, page) in enumerate(pages):
             stack.addWidget(page)
@@ -1311,6 +1487,57 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
             b.clicked.connect(lambda _c=False, i=i: pick(i))
             rbox.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
             buttons.append(b)
+        stack.addWidget(plug_page)
+        line = QFrame(rail)
+        line.setFixedSize(30, 1)
+        line.setStyleSheet(f"background-color: {DARK['line']};")
+        rbox.addSpacing(4)
+        rbox.addWidget(line, 0, Qt.AlignmentFlag.AlignHCenter)
+        rbox.addSpacing(4)
+        pins = QWidget(rail)
+        pins_box = QVBoxLayout(pins)
+        pins_box.setContentsMargins(0, 0, 0, 0)
+        pins_box.setSpacing(6)
+        rbox.addWidget(pins, 0, Qt.AlignmentFlag.AlignHCenter)
+        more = QToolButton(rail)
+        more.setObjectName("tyRailButton")
+        more.setIcon(_icon("more", "#c9d3dd", 22))
+        more.setIconSize(QSize(22, 22))
+        more.setFixedSize(44, 44)
+        more.setToolTip("More plugins: every plugin, search, pins")
+        more.setAccessibleName("More plugins")
+        grid = self._grid(pick=show_plugin, title="Plugins")
+        more.clicked.connect(lambda _c=False: grid.open_at(more))
+        rbox.addWidget(more, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        def fill_pins() -> None:
+            from council_qt.widgets.typhon_plugin_hub import _clear
+            _clear(pins_box)
+            plug_buttons.clear()
+            for pid in self.hub.pinned():
+                entry = self.hub.entry(pid)
+                if entry is None:
+                    continue
+                b = QToolButton(pins)
+                b.setObjectName("tyRailButton")
+                b.setIcon(_icon(entry.icon, "#2bb3c0", 22))
+                b.setIconSize(QSize(22, 22))
+                b.setFixedSize(44, 44)
+                b.setCheckable(True)
+                b.setChecked(pid == shown["pid"])
+                b.setToolTip(entry.name)
+                b.setAccessibleName(entry.name)
+                b.clicked.connect(lambda _c=False, p=pid: show_plugin(p))
+                pins_box.addWidget(b)
+                plug_buttons[pid] = b
+            if shown["pid"] is not None and \
+                    self.hub.entry(shown["pid"]) is None:
+                shown["pid"] = None
+                pick(2)
+
+        fill_pins()
+        self.hub.listen(fill_pins)
+        self._focus_fn = show_plugin
         rbox.addStretch(1)
         outer.addWidget(rail)
         outer.addWidget(inspector)
@@ -1327,35 +1554,33 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
         root.addLayout(outer, 1)
         pick(2)                       # Region open at first
         self._rail = (buttons, inspector, stack)
+        self._rail_plugins = (plug_buttons, show_plugin, grid, more)
 
-    # ----- G: inspector + filmstrip ------------------------------------------
-    def _build_film(self, root: QVBoxLayout) -> None:
+    # ----- the modern layouts' shared inspector --------------------------
+    def _inspector_r(self, before: Tuple[Tuple[str, QWidget], ...] = (),
+                     after: Tuple[Tuple[str, QWidget], ...] = (),
+                     first: int = 1, width: int = 350) -> QFrame:
+        """The right inspector: tabs Camera, Region, Cameras, Data, with
+        `before` / `after` pages around them; `first` shown first (an
+        index among them all). self._inspector is (tab bar, stack)."""
         host = self.host
-        root.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
-        body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(0)
-        left = QVBoxLayout()
-        left.setContentsMargins(16, 12, 16, 10)
-        left.setSpacing(8)
-        left.addLayout(self._viewer(self._take("add_ds")), 1)
-        self._film = _Filmstrip(host, self.app)
-        left.addWidget(self._film)
-        body.addLayout(left, 1)
         inspector = QFrame(host)
         inspector.setObjectName("tyInspectorR")
-        inspector.setFixedWidth(350)
+        inspector.setFixedWidth(width)
         ibox = QVBoxLayout(inspector)
         ibox.setContentsMargins(14, 14, 14, 14)
         ibox.setSpacing(10)
         bar = QTabBar(inspector)
-        for name in ("Camera", "Region", "Cameras", "Data"):
-            bar.addTab(name)
         bar.setDrawBase(False)
         bar.setExpanding(False)
+        bar.setUsesScrollButtons(True)
         ibox.addWidget(bar)
         stack = QStackedWidget(inspector)
         ibox.addWidget(stack, 1)
+        for name, page in before:
+            bar.addTab(name)
+            page.setParent(stack)
+            stack.addWidget(page)
         cam = QWidget(stack)
         c = QVBoxLayout(cam)
         c.setContentsMargins(0, 0, 0, 0)
@@ -1366,34 +1591,524 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
         c.addWidget(tabs)
         c.addWidget(self._presets(cam))
         c.addStretch(1)
-        stack.addWidget(cam)
         reg = QWidget(stack)
         r = QVBoxLayout(reg)
         r.setContentsMargins(0, 0, 0, 0)
         r.addWidget(self._region(reg))
         r.addStretch(1)
-        stack.addWidget(reg)
         cams = QWidget(stack)
         k = QVBoxLayout(cams)
         k.setContentsMargins(0, 0, 0, 0)
         k.addWidget(self._cameras(cams))
         k.addStretch(1)
-        stack.addWidget(cams)
         data = QWidget(stack)
         dl = QVBoxLayout(data)
         dl.setContentsMargins(0, 0, 0, 0)
         dl.setSpacing(10)
         dl.addWidget(self._datasets(data))
         dl.addWidget(self._checks(data), 1)
-        stack.addWidget(data)
+        for name, page in (("Camera", cam), ("Region", reg),
+                           ("Cameras", cams), ("Data", data)) + tuple(after):
+            bar.addTab(name)
+            page.setParent(stack)
+            stack.addWidget(page)
         bar.currentChanged.connect(lambda i: (stack.setCurrentIndex(i),
                                               self._after()))
-        bar.setCurrentIndex(1)
-        stack.setCurrentIndex(1)
+        bar.setCurrentIndex(first)
+        stack.setCurrentIndex(first)
+        self._inspector = (bar, stack)
+        return inspector
+
+    def _show_tab(self, name: str) -> bool:
+        """The inspector's tab called `name` to the front."""
+        bar = getattr(self, "_inspector", (None, None))[0]
+        if bar is None:
+            return False
+        for i in range(bar.count()):
+            if bar.tabText(i) == name:
+                bar.setCurrentIndex(i)
+                return True
+        return False
+
+    def _modern_body(self, root: QVBoxLayout, inspector: QFrame,
+                     below: Optional[QWidget] = None) -> None:
+        """Picture (and `below` it) on the left, `inspector` on the right,
+        the status bar under both."""
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        left = QVBoxLayout()
+        left.setContentsMargins(16, 12, 16, 10)
+        left.setSpacing(8)
+        left.addLayout(self._viewer(self._take("add_ds")), 1)
+        if below is not None:
+            left.addWidget(below)
+        body.addLayout(left, 1)
         body.addWidget(inspector)
         root.addLayout(body, 1)
         root.addWidget(self._status_bar())
-        self._inspector = (bar, stack)
+
+    def _plugin_button(self, entry: Any, parent: QWidget,
+                       fn: Optional[Callable[[str], Any]] = None
+                       ) -> QPushButton:
+        """A plugin's button: its icon and name; opens it."""
+        b = QPushButton(entry.name, parent)
+        b.setObjectName("tyPluginButton")
+        b.setIcon(_icon(entry.icon, DARK["accent"]))
+        b.setToolTip(f"Open {entry.name}")
+        b.setMaximumWidth(190)
+        go = fn or self.hub.open
+        b.clicked.connect(lambda _c=False, p=entry.pid: go(p))
+        return b
+
+    def _pinned_bar(self, key: str = "pinned") -> QWidget:
+        """The pinned plugins as buttons, kept in step with the pins."""
+        from council_qt.widgets.typhon_plugin_hub import _clear
+        bar = QWidget(self.host)
+        bar.setObjectName("tyPinned")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+
+        def fill() -> None:
+            _clear(row)
+            for pid in self.hub.pinned(key):
+                entry = self.hub.entry(pid)
+                if entry is not None:
+                    row.addWidget(self._plugin_button(entry, bar))
+
+        fill()
+        self.hub.listen(fill)
+        return bar
+
+    def _grid(self, **kw: Any) -> Any:
+        from council_qt.widgets.typhon_plugin_hub import PluginGrid
+        grid = PluginGrid(self.hub, _icon, self.host, **kw)
+        self._popups.append(grid)
+        return grid
+
+    def _icon_button(self, icon: str, text: str, tip: str) -> QPushButton:
+        b = QPushButton(text, self.host)
+        b.setIcon(_icon(icon))
+        b.setToolTip(tip)
+        return b
+
+    # ----- G: inspector + filmstrip + Plugins tab (V) ----------------------
+    def _build_film(self, root: QVBoxLayout) -> None:
+        from council_qt.widgets.typhon_plugin_hub import PanelFolds
+        host = self.host
+        root.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
+        self._film = _Filmstrip(host, self.app)
+        folds = PanelFolds(self.hub, _icon, host)
+        self._folds = folds
+        inspector = self._inspector_r(after=(("Plugins", folds),), first=1,
+                                      width=410)
+
+        def focus(pid: str) -> bool:
+            self._show_tab("Plugins")
+            return folds.focus(pid)
+
+        self._focus_fn = focus
+        self._modern_body(root, inspector, self._film)
+
+    # ----- I: plugin launcher grid -----------------------------------------
+    def _build_launcher(self, root: QVBoxLayout) -> None:
+        host = self.host
+        grid = self._grid(title="All plugins")
+        button = self._icon_button("grid", "All plugins",
+                                   "Every plugin, by kind, with search; "
+                                   "star one to pin it here")
+        button.setObjectName("tyAllPlugins")
+        button.clicked.connect(lambda _c=False: grid.open_at(button))
+        self._launcher = (grid, button)
+        root.addWidget(self._dark_header(self._pinned_bar(), button,
+                                         _sep(host), self._capture_buttons()))
+        self._modern_body(root, self._inspector_r())
+
+    # ----- J: Ctrl+K command palette ----------------------------------------
+    def _commands(self) -> List[Any]:
+        """Everything the palette finds: plugins, the window's actions,
+        the inspector's tabs and the other layouts."""
+        from council_qt.widgets.typhon_plugin_hub import Command
+        out: List[Any] = []
+        for e in self.hub.entries():
+            out.append(Command("Plugins", e.name,
+                               lambda p=e.pid: self.hub.open(p),
+                               f"{e.group} · {e.note}", e.icon))
+        canvas = self._w("canvas")
+        actions = (("Start capture", "start", "rec"),
+                   ("Stop capture", "stop", "stop"),
+                   ("Capture now (F9)", "now", "shot"),
+                   ("Scan for cameras", "scan", "cam"),
+                   ("Connect camera", "connect", "cam"),
+                   ("Disconnect camera", "disconnect", "cam"),
+                   ("Camera setup…", "setup", "cam"),
+                   ("Camera settings…", "cam_settings", "sliders"),
+                   ("Save preset", "save_preset", "sliders"),
+                   ("Set camera area to the region", "apply_area", "crop"),
+                   ("Full sensor", "full", "crop"),
+                   ("Save cropped copy of the run", "save_crop", "crop"),
+                   ("Add frame to dataset…", "add_ds", "stack"),
+                   ("Datasets…", "datasets", "stack"),
+                   ("Scan for bad timings", "bad_scan", "pulse"),
+                   ("Play / pause", "play", "play"),
+                   ("PNG / Raw", "pngraw", "stack"),
+                   ("Pop out the picture", "popout", "pop"),
+                   ("Settings", "settings", "sliders"))
+        for text, name, icon in actions:
+            widget = self._w(name)
+            if isinstance(widget, QPushButton) and widget.isEnabled():
+                out.append(Command("Actions", text, self._click(name), "",
+                                   icon if icon in ICONS else ""))
+        for text, fn in (("Draw a region", "arm_roi"),
+                         ("Zoom to the region", "apply_roi"),
+                         ("Clear the region", "clear_roi")):
+            if callable(getattr(canvas, fn, None)):
+                out.append(Command("Actions", text, getattr(canvas, fn), "",
+                                   "crop"))
+        out.append(Command("Actions", "Switch plugins on or off…",
+                           self.hub.manage, "", "puzzle"))
+        for tab in ("Camera", "Region", "Cameras", "Data"):
+            out.append(Command("Show", f"Show {tab.lower()}",
+                               lambda t=tab: self._show_tab(t),
+                               "right panel", ""))
+        for key, label in LAYOUTS:
+            if key != self.current:
+                out.append(Command("Layouts", f"Layout: {label}",
+                                   lambda k=key: QTimer.singleShot(
+                                       0, lambda: self.choose(k)), "", ""))
+        return out
+
+    def _build_palette(self, root: QVBoxLayout) -> None:
+        from council_qt.widgets.typhon_plugin_hub import Palette
+        host = self.host
+        palette = Palette(self.hub, _icon, self._commands, host)
+        self._popups.append(palette)
+        find = QPushButton("Search plugins, settings, actions      Ctrl+K",
+                           host)
+        find.setObjectName("tyFind")
+        find.setIcon(_icon("search", DARK["muted"]))
+        find.setMinimumWidth(330)
+        find.setStyleSheet("QPushButton#tyFind { text-align: left;"
+                           f" color: {DARK['muted']};"
+                           f" background-color: {DARK['field']}; }}")
+        find.clicked.connect(lambda _c=False: palette.open_at(find))
+        key = QShortcut(QKeySequence("Ctrl+K"), host)
+        key.setContext(Qt.ShortcutContext.WindowShortcut)
+        key.activated.connect(lambda: palette.open_at(find))
+        self._palette = (palette, find, key)
+        root.addWidget(self._dark_header(find, _sep(host),
+                                         self._capture_buttons()))
+        self._modern_body(root, self._inspector_r())
+
+    # ----- L: plugins as tabs in a bottom dock ---------------------------------
+    def _build_docktabs(self, root: QVBoxLayout) -> None:
+        host = self.host
+        root.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
+        split = QSplitter(Qt.Orientation.Vertical, host)
+        split.setChildrenCollapsible(False)
+        top = QWidget(split)
+        tbox = QHBoxLayout(top)
+        tbox.setContentsMargins(0, 0, 0, 0)
+        tbox.setSpacing(0)
+        left = QVBoxLayout()
+        left.setContentsMargins(16, 12, 16, 6)
+        left.addLayout(self._viewer(self._take("add_ds")), 1)
+        tbox.addLayout(left, 1)
+        tbox.addWidget(self._inspector_r())
+        dock = QTabWidget(split)
+        dock.setObjectName("tyDock")
+        dock.setTabsClosable(True)
+        dock.setMovable(True)
+        dock.setDocumentMode(True)
+        dock.setUsesScrollButtons(True)
+        dock.setMinimumHeight(150)
+        corner = QWidget(dock)
+        crow = QHBoxLayout(corner)
+        crow.setContentsMargins(0, 0, 6, 0)
+        crow.setSpacing(4)
+        grid = self._grid(pick=lambda pid: self._dock_open(pid),
+                          title="Open a plugin in the dock")
+        add = QToolButton(corner)
+        add.setText("+")
+        add.setToolTip("Open a plugin as a tab")
+        add.clicked.connect(lambda _c=False: grid.open_at(add))
+        every = QToolButton(corner)
+        every.setText("All open ▾")
+        every.setToolTip("Every open tab")
+        every.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(every)
+        every.setMenu(menu)
+
+        def list_tabs() -> None:
+            menu.clear()
+            for i in range(dock.count()):
+                menu.addAction(dock.tabText(i),
+                               lambda i=i: dock.setCurrentIndex(i))
+
+        menu.aboutToShow.connect(list_tabs)
+        pop = QToolButton(corner)
+        pop.setText("Pop out")
+        pop.setToolTip("Put this tab's plugin in its own window")
+        pop.clicked.connect(lambda _c=False: self._dock_pop())
+        for b in (add, every, pop):
+            crow.addWidget(b)
+        dock.setCornerWidget(corner, Qt.Corner.TopRightCorner)
+        dock.tabCloseRequested.connect(lambda i: self._dock_close(i))
+        dock.tabBar().tabMoved.connect(lambda _a, _b: self._dock_save())
+        self._dock = dock
+        self._dock_grid = grid
+        self._dock_hint = QLabel("Open a plugin with + : each one becomes a "
+                                 "tab here.", dock)
+        self._dock_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        split.addWidget(top)
+        split.addWidget(dock)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 1)
+        split.setSizes([620, 250])
+        root.addWidget(split, 1)
+        root.addWidget(self._status_bar())
+        saved = self.store.get("dock", None)
+        want = saved if isinstance(saved, list) else self.hub.pinned()[:2]
+        alive = {e.pid for e in self.hub.entries()}
+        for pid in want:
+            if pid in alive:
+                self._dock_open(pid, save=False)
+        if dock.count():
+            dock.setCurrentIndex(0)
+        self._dock_hint_place()
+        self.hub.listen(self._dock_prune)
+        self._focus_fn = self._dock_open
+
+    def _dock_index(self, pid: str) -> int:
+        for i in range(self._dock.count()):
+            if getattr(self._dock.widget(i), "pid", None) == pid:
+                return i
+        return -1
+
+    def _dock_open(self, pid: str, save: bool = True) -> bool:
+        """Plugin `pid` as a dock tab (the one it has, if open)."""
+        i = self._dock_index(pid)
+        if i >= 0:
+            self._dock.setCurrentIndex(i)
+            return True
+        entry = self.hub.entry(pid)
+        if entry is None:
+            return False
+        area = QScrollArea(self._dock)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        # The panel sits in a holder of ours: a scroll area deletes the
+        # widget it holds, and the panel goes back to its window.
+        holder = QWidget(area)
+        hbox = QVBoxLayout(holder)
+        hbox.setContentsMargins(10, 8, 10, 8)
+        panel = self.hub.borrow(pid, holder)
+        if panel is None:
+            area.deleteLater()
+            return False
+        hbox.addWidget(panel)
+        area.setWidget(holder)
+        area.pid = pid
+        area.panel_holder = holder
+        i = self._dock.addTab(area, _icon(entry.icon, DARK["accent"]),
+                              entry.name)
+        self._dock.setCurrentIndex(i)
+        self._dock_hint_place()
+        if save:
+            self._dock_save()
+        return True
+
+    def _dock_close(self, index: int, pop: bool = False) -> None:
+        area = self._dock.widget(index)
+        pid = getattr(area, "pid", None)
+        self._dock.removeTab(index)
+        if pid:
+            if pop:
+                self.hub.pop_out(pid)
+            else:
+                self.hub.give_back(pid)
+        if area is not None:
+            area.deleteLater()
+        self._dock_hint_place()
+        self._dock_save()
+
+    def _dock_pop(self) -> None:
+        if self._dock.count():
+            self._dock_close(self._dock.currentIndex(), pop=True)
+
+    def _dock_save(self) -> None:
+        self.store.put("dock", [getattr(self._dock.widget(i), "pid", "")
+                                for i in range(self._dock.count())])
+
+    def _dock_prune(self) -> None:
+        """A plugin switched off: its tab goes."""
+        alive = {e.pid for e in self.hub.entries()}
+        for i in reversed(range(self._dock.count())):
+            if getattr(self._dock.widget(i), "pid", None) not in alive:
+                area = self._dock.widget(i)
+                self._dock.removeTab(i)
+                area.deleteLater()
+        self._dock_hint_place()
+
+    def _dock_hint_place(self) -> None:
+        hint = self._dock_hint
+        hint.setVisible(self._dock.count() == 0)
+        hint.setGeometry(0, 30, max(self._dock.width(), 400), 60)
+
+    # ----- O: plugin chips per camera ----------------------------------------
+    def _camera_now(self) -> Dict[str, Any]:
+        info: Any = None
+        if self.camera_fn is not None:
+            try:
+                info = self.camera_fn()
+            except Exception:                             # noqa: BLE001
+                info = None
+        if not isinstance(info, dict):
+            return {"name": "", "label": "No camera", "kind": "frame"}
+        info.setdefault("kind", "frame")
+        return info
+
+    def _chips_for(self, key: str, only: Callable[[Any], bool]) -> List[str]:
+        """The chips under `key`: saved, else every plugin that fits."""
+        fits = [e.pid for e in self.hub.entries() if only(e)]
+        saved = self.store.get(key, None)
+        if not isinstance(saved, list):
+            return fits
+        return [p for p in saved if p in fits]
+
+    def _build_chips(self, root: QVBoxLayout) -> None:
+        host = self.host
+        root.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
+        chips = QFrame(host)
+        chips.setObjectName("tyChips")
+        cbox = QVBoxLayout(chips)
+        cbox.setContentsMargins(0, 4, 0, 0)
+        cbox.setSpacing(6)
+        cam_row = QHBoxLayout()
+        rig_row = QHBoxLayout()
+        cbox.addLayout(cam_row)
+        cbox.addLayout(rig_row)
+        self._chip_rows = (cam_row, rig_row)
+        self._chip_kind = None
+        self._chips_box = chips
+        self.hub.listen(self._fill_chips)
+        self._fill_chips()
+        timer = QTimer(host)
+        timer.setInterval(1000)
+        timer.timeout.connect(self._chips_follow)
+        timer.start()
+        self._timers.append(timer)
+        self._modern_body(root, self._inspector_r(), chips)
+
+    def _chip_rules(self) -> Tuple[Tuple[str, str, Callable[[Any], bool]],
+                                   ...]:
+        cam = self._camera_now()
+        kind = cam.get("kind") or "frame"
+        label = cam.get("label") or cam.get("name") or "No camera"
+        name = cam.get("name") or ""
+        head = f"{name} · {label}" if name and name not in label else label
+        return ((f"chips_{kind}", head,
+                 lambda e, k=kind: e.group != "Triggers"
+                 and e.fits in ("", k)),
+                ("chips_rig", "Whole rig",
+                 lambda e: e.group == "Triggers"))
+
+    def _chips_follow(self) -> None:
+        kind = (self._camera_now().get("kind"), self._camera_now().get(
+            "name"))
+        if kind != self._chip_kind:
+            self._fill_chips()
+
+    def _fill_chips(self) -> None:
+        from council_qt.widgets.typhon_plugin_hub import _clear
+        cam = self._camera_now()
+        self._chip_kind = (cam.get("kind"), cam.get("name"))
+        box = self._chips_box
+        for row, (key, head, only) in zip(self._chip_rows,
+                                           self._chip_rules()):
+            _clear(row)
+            row.setSpacing(6)
+            lab = QLabel(f"{head}:", box)
+            lab.setStyleSheet(f"QLabel {{ color: {DARK['muted']}; }}")
+            lab.setMinimumWidth(120)
+            row.addWidget(lab)
+            for pid in self._chips_for(key, only):
+                entry = self.hub.entry(pid)
+                if entry is None:
+                    continue
+                chip = self._plugin_button(entry, box)
+                chip.setObjectName("tyChip")
+                chip.setStyleSheet("QPushButton#tyChip { border-radius:"
+                                   " 13px; padding: 3px 11px; }")
+                chip.setContextMenuPolicy(
+                    Qt.ContextMenuPolicy.CustomContextMenu)
+                chip.customContextMenuRequested.connect(
+                    lambda _p, k=key, p=pid, o=only, c=chip:
+                    self._chip_menu(k, p, o, c))
+                chip.setToolTip(f"Open {entry.name} (right-click to remove "
+                                "it from this row)")
+                row.addWidget(chip)
+            add = QPushButton("+  Add", box)
+            add.setObjectName("tyChipAdd")
+            add.setToolTip("Plugins that work here (the others are not "
+                           "listed)")
+            add.clicked.connect(lambda _c=False, k=key, o=only, b=add,
+                                h=head: self._chip_add(k, o, b, h))
+            row.addWidget(add)
+            row.addStretch(1)
+
+    def _chip_add(self, key: str, only: Callable[[Any], bool],
+                  anchor: QWidget, head: str) -> None:
+        def pick(pid: str) -> None:
+            pids = self._chips_for(key, only)
+            if pid not in pids:
+                pids.append(pid)
+            self.store.put(key, pids)
+            self._fill_chips()
+
+        grid = self._grid(pick=pick, only=only, pin_key=None,
+                          title=f"Add a plugin to {head}")
+        self._chip_grid = grid
+        grid.open_at(anchor)
+
+    def _chip_menu(self, key: str, pid: str, only: Callable[[Any], bool],
+                   chip: QWidget) -> None:
+        menu = QMenu(chip)
+        menu.addAction("Open", lambda: self.hub.open(pid))
+        menu.addAction("Remove from this row", lambda: (
+            self.store.put(key, [p for p in self._chips_for(key, only)
+                                 if p != pid]),
+            QTimer.singleShot(0, self._fill_chips)))
+        menu.popup(chip.mapToGlobal(QPoint(0, chip.height())))
+
+    # ----- S: plugin card stack -----------------------------------------------
+    def _build_cards(self, root: QVBoxLayout) -> None:
+        from council_qt.widgets.typhon_plugin_hub import PanelFolds
+        host = self.host
+        root.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
+        holder: Dict[str, Any] = {}
+
+        def add(anchor: QWidget) -> None:
+            grid = self._grid(pick=lambda pid: holder["f"].add_card(pid),
+                              pin_key=None, title="Add a plugin card")
+            holder["grid"] = grid
+            grid.open_at(anchor)
+
+        folds = PanelFolds(self.hub, _icon, host, cards_key="cards", add=add)
+        holder["f"] = folds
+        self._folds = folds
+        self._cards_holder = holder
+        inspector = self._inspector_r(before=(("Cards", folds),),
+                                      first=0, width=440)
+
+        def focus(pid: str) -> bool:
+            self._show_tab("Cards")
+            folds.add_card(pid)
+            return True
+
+        self._focus_fn = focus
+        self._modern_body(root, inspector)
 
     def _popup_button(self, text: str, panel: QWidget,
                       width: int) -> QPushButton:
@@ -1423,7 +2138,9 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
 
 
 def attach(app: Any, setup_path: Optional[Path] = None,
-           tiles: Any = None) -> Optional[TyphonLayouts]:
+           tiles: Any = None,
+           camera: Optional[Callable[[], Any]] = None
+           ) -> Optional[TyphonLayouts]:
     """The Layout dropdown on a Typhon (plugins) window, laid out as last
     chosen. None for any other app (left exactly as it is)."""
     if not fits(app):
@@ -1431,7 +2148,7 @@ def attach(app: Any, setup_path: Optional[Path] = None,
     old = getattr(app, "_typhon_layouts", None)
     if old is not None:
         return old
-    layouts = TyphonLayouts(app, setup_path, tiles)
+    layouts = TyphonLayouts(app, setup_path, tiles, camera)
     app._typhon_layouts = layouts
     start = load_choice(setup_path)
     if start != "classic":

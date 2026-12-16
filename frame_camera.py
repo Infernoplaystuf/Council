@@ -3474,12 +3474,22 @@ def attach(app: Any, view: str = "live_view",
 
 
 def _attach_layouts(app: Any) -> None:
-    """A "Typhon (plugins)" window: the Layout dropdown (Classic and four
-    calmer layouts of the same widgets, council_qt.widgets.typhon_layouts;
-    Andy, 16 December 2026). Any other app is left as it is."""
+    """A "Typhon (plugins)" window: the Layout dropdown (Classic and the
+    calmer and modern layouts of the same widgets, council_qt.widgets.
+    typhon_layouts; Andy, 16 December 2026). Any other app is left as it
+    is."""
     try:
         from council_qt.widgets import typhon_layouts
-        typhon_layouts.attach(app, _LIVE.setup_path, _LIVE.tiles)
+        def shown() -> Optional[Dict[str, Any]]:
+            # The camera the main view shows (layout O's chips).
+            slot = _RIG.active
+            info = getattr(slot, "info", None) if slot is not None else None
+            if info is None or getattr(slot, "device", None) is None:
+                return None
+            return {"name": slot.name, "label": info.label,
+                    "kind": info.kind}
+
+        typhon_layouts.attach(app, _LIVE.setup_path, _LIVE.tiles, shown)
     except Exception as exc:                              # noqa: BLE001
         # A layout must never stop the camera window from opening.
         import sys as _sys

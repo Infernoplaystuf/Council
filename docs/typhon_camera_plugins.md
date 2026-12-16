@@ -1003,6 +1003,16 @@ notes are `docs/typhon_plugin_api_notes.md`.
 
 ## Keeping this guide current
 
+**Your panel may move.** In the modern layouts of Typhon's Layout
+dropdown (E, G, L and S; `docs/handoff/typhon_layouts_2026-12-16.md`) the
+panel your `panel(parent)` hook returned is lent to the main window: it is
+reparented into a tab, a card or the inspector and given back to its own
+window later. It is still built once. Don't keep `parent` and assume it is
+the panel's window, and don't call `window()` once to remember it; size
+the panel with layouts, not fixed widths, so it fits a narrow column. A
+plugin's kind and the camera kind it fits are guessed from its name,
+description and `needs` (an `events` need: event cameras only).
+
 This guide must match the code. **Any change to Typhon's camera or plugin
 code updates this guide and the webcam example in the same change.** That
 covers `typhon_plugin_api/`, `typhon_plugins/`,
