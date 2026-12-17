@@ -69,7 +69,7 @@ LAYOUTS: Tuple[Tuple[str, str], ...] = (
     ("dock", "B · Big view + dock"),
     ("steps", "C · Set up / Capture / Review"),
     ("toolbar", "D · Toolbar + full view"),
-    ("rail", "E · Icon rail + pinned plugins (dark)"),
+    ("rail", "E · Icon rail + plugins + filmstrip (dark)"),
     ("film", "G · Filmstrip + Plugins tab (dark)"),
     ("launcher", "I · Plugin launcher grid (dark)"),
     ("palette", "J · Ctrl+K command palette (dark)"),
@@ -1547,7 +1547,12 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
         main.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
         view = QVBoxLayout()
         view.setContentsMargins(16, 12, 16, 10)
+        view.setSpacing(8)
         view.addLayout(self._viewer(), 1)
+        # V's timeline under the slider (Andy, 17 December 2026): the
+        # filmstrip of saved frames, as in G.
+        self._film = _Filmstrip(host, self.app)
+        view.addWidget(self._film)
         main.addLayout(view, 1)
         main.addWidget(self._status_bar())
         outer.addLayout(main, 1)
