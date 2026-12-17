@@ -51,6 +51,7 @@ KNOWN: Dict[str, Tuple[str, str, str]] = {
     "typhon.plc": ("Triggers", "plc", "Do-More PLC, strobe lock"),
     "typhon.cxp_layers": ("Triggers", "layers", "CXP pulse layer saves"),
     "typhon.buffer_pick": ("Capture", "buffer", "max + sum frames"),
+    "typhon.nir_link": ("Triggers", "trig", "linked NIR windows"),
     "typhon.evk_layers": ("Capture", "layers", ".raw + MP4 per layer"),
     "typhon.crop": ("Capture", "crop", "cropped export"),
     "typhon.homography": ("Correct", "warp", "corrected view"),
@@ -67,6 +68,7 @@ FITS: Dict[str, str] = {
     "typhon.event_analysis": "event", "typhon.homography": "frame",
     "typhon.lens": "frame", "typhon.cxp_layers": "frame",
     "typhon.classify": "frame", "typhon.layer_defects": "frame",
+    "typhon.nir_link": "frame",
 }
 #: Words that place a plugin nobody listed above.
 _WORDS = (("Triggers", ("trigger", "plc", "pulse", "serial", "gpio")),

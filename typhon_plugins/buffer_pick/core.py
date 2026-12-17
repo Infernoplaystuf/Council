@@ -596,7 +596,14 @@ class BufferGate:
     `tag(frame)` (the grab thread, every frame): the frame goes into the
     buffer and into every pick still waiting for its "after" frames; then
     the books' own tag answers, so the run saves exactly what it would
-    have. Every other call reaches the books unchanged."""
+    have. Every other call reaches the books unchanged.
+
+    Another built-in may reuse it (the NIR trigger helper,
+    typhon_plugins/nir_link): `csv_name` names the CSV beside the windows
+    and `picked_folder()` may be overridden."""
+
+    #: The CSV of picks and windows, in picked_folder().
+    csv_name = "picks.csv"
 
     def __init__(self, camera: str, books: Any, run: str, folder: Any,
                  settings: PickSettings, saver: "Saver",
@@ -1134,7 +1141,7 @@ def save_pick(gate: BufferGate, pick: Pick) -> Dict[str, Any]:
                          f"left out of max and sum")
         _save_stacks(folder, top, total, row, notes)
     row["note"] = "; ".join(notes)
-    _append_row(top_folder / PICKS_CSV, row)
+    _append_row(top_folder / gate.csv_name, row)
     return row
 
 
@@ -1254,7 +1261,7 @@ class WindowJob:
             return row
         if not self.seen:
             row["status"] = "nothing to save: no frames came in the window"
-            _append_row(top_folder / PICKS_CSV, row)
+            _append_row(top_folder / self.gate.csv_name, row)
             return row
         folder = self._make_folder()
         row["folder"] = folder.name if folder is not None else ""
@@ -1266,7 +1273,7 @@ class WindowJob:
             _save_stacks(folder, top, total, row, notes)
         self.stacker = Stacker(False, False)     # let the arrays go
         row["note"] = "; ".join(notes)
-        _append_row(top_folder / PICKS_CSV, row)
+        _append_row(top_folder / self.gate.csv_name, row)
         return row
 
 
