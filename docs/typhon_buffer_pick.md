@@ -206,6 +206,10 @@ at 9600 baud.
   their own methods, and PNG and TIFF are written with `zlib` and `struct`.
 - Typhon's core is touched only to register the plugin as built-in and
   optional (`council_core/plugin_host.py`).
+- The NIR trigger helper (`typhon_plugins/nir_link/`,
+  `docs/typhon_nir_link.md`) reuses `BufferGate`'s windows for its NIR
+  cameras: `BufferGate.csv_name` and `picked_folder()` name its CSV and
+  folder.
 - Tests: `tests/test_typhon_plugins_buffer_pick.py`. They cover the buffer,
   frames and seconds, the memory limit, max and sum, the files, the serial
   parsing, the simulated port, and a whole run in the real Typhon (plugins)
