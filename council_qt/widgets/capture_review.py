@@ -64,7 +64,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Sequence
 
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QFileSystemWatcher, QObject, Qt, QTimer
 
 #: What a saved frame can be. The same list the generated browser uses.
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif",
@@ -73,6 +73,10 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif",
 #: Coalesce a typed folder path, and a slider drag. The generated browser's
 #: measured intervals.
 SCAN_MS = 150
+#: After files are added or deleted in the folder outside Typhon (Explorer):
+#: how long it must stay quiet before the slider lists it again (Andy, 17
+#: December 2026: frames deleted from the folder broke the filmstrip).
+OUTSIDE_MS = 500
 SHOW_MS = 30
 
 #: PNG playback, about 30 frames a second. A PNG has no timestamp of its own
@@ -347,6 +351,15 @@ class CaptureReviewer(QObject):
         self._play.setTimerType(Qt.TimerType.PreciseTimer)
         self._play.timeout.connect(self._advance)
 
+        # Files added or deleted outside Typhon: listed again once the folder
+        # is quiet, keeping the place (_outside_change).
+        self._outside = QTimer(self)
+        self._outside.setSingleShot(True)
+        self._outside.timeout.connect(self._outside_change)
+        self._watch = QFileSystemWatcher(self)
+        self._watch.directoryChanged.connect(
+            lambda *_: self._outside.start(OUTSIDE_MS))
+
         scrubber.on_step(self._moved)
         folder.on_change(lambda *_: self._scan.start(SCAN_MS))
         if hasattr(canvas, "setContextMenuPolicy"):
@@ -366,9 +379,11 @@ class CaptureReviewer(QObject):
     # ==================================================================
     # The folder
     # ==================================================================
-    def reload(self, keep: Optional[str] = None, at_end: bool = False) -> None:
+    def reload(self, keep: Optional[str] = None, at_end: bool = False,
+               near: Optional[int] = None) -> None:
         """List the folder again. Keeps the frame on screen if it is still
-        there (`keep` names it), or goes to the end, or to the first frame."""
+        there (`keep` names it), or goes to the end, or to position `near`
+        (clamped: a deleted frame's neighbour), or to the first frame."""
         self._scan.stop()
         folder = str(self.folder.get() or "").strip().strip('"')
         if folder and not os.path.isdir(folder):
@@ -384,6 +399,7 @@ class CaptureReviewer(QObject):
             self._keep_pick = False
         self.root = folder
         self._root_key = _key(folder)
+        self._watch_folder(folder)
         self.files = list_images(folder) if folder else []
         self._known = set(self.files)
         self._set_range()
@@ -395,6 +411,8 @@ class CaptureReviewer(QObject):
             index = self.files.index(keep)
         elif at_end:
             index = len(self.files) - 1
+        elif near is not None:
+            index = min(int(near), len(self.files) - 1)
         else:
             index = 0
         self._shown = None
@@ -403,6 +421,28 @@ class CaptureReviewer(QObject):
             self._show_png(max(0, index))
         self._say()
         self._tell_reloaded()
+
+    def _watch_folder(self, folder: str) -> None:
+        old = self._watch.directories()
+        if old and old != [folder]:
+            self._watch.removePaths(old)
+        if folder and folder not in self._watch.directories():
+            self._watch.addPath(folder)
+
+    def _outside_change(self) -> None:
+        """The folder changed under us (files deleted or copied in): list
+        it again, keeping the frame on screen, or its place if it went.
+        Not while a run is saving or the raw view is open: the run's end
+        lists the folder anyway."""
+        if (self._capturing or self._end_after_save or self.mode == RAW
+                or self._making is not None or not self.root):
+            return
+        if list_images(self.root) == self.files:
+            return                             # nothing we list changed
+        keep = self._shown[2] if self._shown and self._shown[0] == PNG \
+            else None
+        at = int(self.scrubber.get())
+        self.reload(keep=keep, near=at)
 
     def on_reload(self, fn: Callable[[], Any]) -> None:
         """Call `fn()` whenever the folder is listed again: another folder
@@ -1216,6 +1256,10 @@ class CaptureReviewer(QObject):
             self._making[1]["stop"].set()
         self._stop_playing()
         self._close_raw()
+        self._outside.stop()
+        dirs = self._watch.directories()
+        if dirs:
+            self._watch.removePaths(dirs)
 
 
 def _key(folder: Any) -> str:
