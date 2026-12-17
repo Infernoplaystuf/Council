@@ -335,13 +335,14 @@ def test_layout_e_rail_opens_and_hides_its_inspector(ui):
     assert ui.img_image_canvas.isVisible()
 
 
-def test_layout_g_filmstrip_follows_and_moves_the_slider(ui, tmp_path):
+@pytest.mark.parametrize("key", ["film", "rail"])
+def test_the_filmstrip_follows_and_moves_the_slider(ui, tmp_path, key):
     from PIL import Image
     for i in range(15):
         Image.new("L", (64, 48), i * 10).save(
             tmp_path / f"run_frame_{i:06d}.png")
     layouts = ui._typhon_layouts
-    layouts.choose("film", save=False)
+    layouts.choose(key, save=False)
     ui.ports.capture_folder.set(str(tmp_path))
     ui._capture_review.reload()
     pump(0.2)
