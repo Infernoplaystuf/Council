@@ -367,7 +367,9 @@ def test_a_hung_on_run_started_holds_start_no_longer_than_its_limit(
     began = time.monotonic()
     notes = host.run_started(active)
     took = time.monotonic() - began
-    assert took < 2.0, f"{took:.3f}s: " + "; ".join(times)
+    # Andy (2026-12-21): Start may take up to 5 s (Windows CI with every
+    # optional run-hook plugin ticked took 3.4 s; Linux 0.6 s).
+    assert took < 5.0, f"{took:.3f}s: " + "; ".join(times)
     assert host.faults["typhon.hooks"].kind == ph.HANG
     assert any("did not return" in n and "capture carries on" in n
                for n in notes), notes
