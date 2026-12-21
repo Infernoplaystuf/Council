@@ -1,18 +1,29 @@
-# Council — runtime dependencies
+# Council — Python packages
 # ============================================================
-# Install with:  pip install -r requirements.txt
+# EVERY package below is required. Nothing is optional: the tabs and the
+# built-in plugins (Typhon cameras, PLC, napari defects, EVK4, Speech,
+# Finance, Study, ...) all need what is listed here
+# (Andy, 2026-12-16: "There should be no optional installs").
+# tests/test_requirements_complete.py fails when the code imports a
+# package that is not listed here.
 #
-# IMPORTANT: this file is the BARE-MINIMUM pip-only install.
-# For a real working setup — especially if you have an NVIDIA GPU —
-# follow installs.txt instead. installs.txt sets up a conda env
-# with the right CUDA wheels for torch + llama-cpp-python, pins
-# numpy / pandas / h5py through conda-forge to avoid ABI breaks
-# with dream3dnx, and matches the install order pip alone can't
-# guarantee.
+# NEW MACHINE (Windows): double-click setup.bat. It creates the conda env
+# (Python 3.11), installs the GPU-matched torch + llama-cpp-python wheels
+# for your graphics card, then this file.
 #
-# Python 3.12 is required. (Earlier versions of this file said 3.11;
-# dream3dnx moved to 3.12-only builds and dragged the whole stack
-# forward.)
+# By hand, in a Python 3.11 env (3.12 also works):
+#   1. torch + llama-cpp-python for your GPU — installs.txt section A/B/C/D
+#      (they are NOT in this file: their GPU builds come from their own
+#      download sites, and pip would otherwise fetch CPU-only builds, or try
+#      to compile llama-cpp-python from source)
+#   2. pip install -r requirements.txt
+#   3. run-windows.bat --check
+#
+# Not pip packages (installed by their own installers, from inside Council):
+#   - Basler pylon runtime / CXP drivers (Typhon > Setup; pypylon is below)
+#   - Prophesee Metavision / OpenEB (Typhon > Setup > Install OpenEB)
+#   - Tesseract OCR binary (installs.txt SECTION G)
+#   - dream3dnx / simplnx (conda only, Linux: installs.txt SECTION E)
 # ============================================================
 
 # ---- Core (always required) ----
@@ -42,11 +53,10 @@ Pygments>=2.15           # the Build tab's code colours (council_core.code_highl
 numpy>=1.24
 pandas>=2.0
 openpyxl>=3.1            # XLSX support
-pywin32>=306; sys_platform == "win32"
+pywin32>=306; sys_platform == "win32"   # Ledger: .xls/.xlsb via Excel
                          # Ledger tab: opens .xls, .xlsb and rights-protected
                          # workbooks through the installed Excel (hidden,
-                         # read-only, macros off). Optional: without it those
-                         # files are reported, not read. Install with pip -
+                         # read-only, macros off). Install with pip -
                          # conda-forge's build also replaces openssl.
                          # Pictures are read by Tesseract (SYSTEM binary, not
                          # a pip package — install English pack via SECTION G
@@ -60,7 +70,7 @@ pytesseract>=0.3.10      # Python wrapper used by image_stats.py's OCR path.
                          # Install Tesseract itself via installs.txt SECTION G
                          # (English pack only).
 xlrd>=2.0                # legacy XLS support
-pyarrow>=15.0            # fast parquet/feather (optional but recommended)
+pyarrow>=15.0            # fast parquet/feather
 
 # h5py — read .dream3d HDF5 files for keyword indexing. Safe to
 # install from PyPI on Windows (sections A/B/C/D) because
@@ -70,7 +80,6 @@ pyarrow>=15.0            # fast parquet/feather (optional but recommended)
 # pip's --upgrade-strategy only-if-needed preserves the conda
 # h5py instead of overwriting it with the PyPI version.
 h5py>=3.10
-# h5py>=3.10               # see comment above — conda-only
 
 # ---- Plotting (Grapher tab) ----
 #
@@ -80,8 +89,7 @@ h5py>=3.10
 # air-gapped box.
 matplotlib>=3.7
 seaborn>=0.13            # statistical plots in plot_registry.py (kde, ecdf,
-                         # violin, pair, 2-D density). Optional at runtime —
-                         # plots needing it are hidden when it's absent.
+                         # violin, pair, 2-D density).
 #
 # plotly drives the interactive HTML chart path ("Open in browser").
 plotly>=5.17
@@ -90,7 +98,7 @@ plotly>=5.17
 # Grapher. It was advertised without being declared, so 'pca' returned a
 # "pip install scikit-learn" error card on a stock install.
 scikit-learn>=1.3
-# squarify>=0.4          # optional: treemap plot type
+squarify>=0.4            # treemap plot type
 
 # ---- AI backend ----
 # GGUF-only — point COUNCIL_GGUF_PATH at a .gguf file from Hugging Face,
@@ -103,9 +111,8 @@ scikit-learn>=1.3
 # CUDA wheel via --extra-index-url for sections B / C / D. The
 # Section A (CPU-only) path in installs.txt is the one place
 # llama-cpp-python from PyPI is the right answer.
-# llama-cpp-python>=0.2.79
 
-# ---- RAG (vault search) — optional but installed by default ----
+# ---- RAG (vault search) ----
 # chromadb is used by vault_rag.py for full-document RAG. The
 # per-record vault embedding index (vault_embeddings.py) uses a plain
 # JSON cache + numpy cosine instead — see that file's docstring for
@@ -136,7 +143,6 @@ huggingface_hub>=0.20    # for huggingface-cli download of GGUF models
 pypdf>=4.0
 pdfplumber>=0.11         # PDF tables as tables (docs_open); pulls in pypdfium2,
                          # which also renders a scanned page for the picture reader.
-                         # Optional: without it a PDF is read as lines (pypdf).
 python-docx>=1.1
 Pillow>=10.0             # image EXIF + dimensions for vault_index._parse_image;
                          # also used by folder_data_summary for image rows.
@@ -157,34 +163,51 @@ SQLAlchemy>=2.0,<3.0     # remote SQL bridge (Postgres / MySQL / MSSQL / ...)
 # pip line, but pinning here too closes the gap for pip-only installs
 # and the PyInstaller bundle. ~30 MB.
 scipy>=1.10
-# Optional SQL drivers — install the one you need:
-# psycopg2-binary>=2.9   # PostgreSQL
-# PyMySQL>=1.1           # MySQL / MariaDB
-# pyodbc>=5.0            # MSSQL via ODBC
+# SQL drivers for the remote SQL bridge
+psycopg2-binary>=2.9     # PostgreSQL
+PyMySQL>=1.1             # MySQL / MariaDB
+pyodbc>=5.0              # MSSQL via ODBC
 
-# ---- IDE integration (optional — only needed if running from Spyder) ----
-# spyder-kernels>=2.5    # uncomment if you use Spyder; matches conda env
 
 # ---- Web crawler for reference docs (vault scraper) ----
 beautifulsoup4>=4.12
 lxml>=4.9
 html2text>=2024.2        # used by dream3d_crawl.py to convert HTML
 
-# ---- Speech (optional) ----
+# ---- Speech tab ----
 pyttsx3>=2.90
 faster-whisper>=0.10     # offline transcription
 sounddevice>=0.4         # mic input
 soundfile>=0.12
 
-# ---- Cameras ----
-# Optris thermal cameras (PI and Xi) for Typhon's Optris plugin
-# (typhon_plugins/optris/, 21 December 2026). Optris's own SDK, pure Python
-# over ctypes with its native library inside the wheel; Windows and Linux.
-# Proprietary (Optris EULA), free to use with an Optris camera.
-optris-sdk>=12.0
-
-# ---- SSH compute nodes (optional) ----
+# ---- SSH compute nodes / Raspberry Pi nodes ----
 paramiko>=3.3
+cryptography>=41         # node keys (council_core.pi_setup)
 
-# ---- Build tooling (only needed to ship binaries) ----
-# pyinstaller>=6.0       # uncomment when building
+# ---- Web research (Intern) ----
+crawl4ai>=0.4            # run `crawl4ai-setup` once after installing
+
+# ---- Build / Code tab ----
+pytest>=8.0              # runs the tests of code the Build tab writes
+pyflakes>=3.0            # unused-import check on generated code
+jsonschema>=4.0          # structured model output checks
+
+# ---- Speed + diagnostics ----
+orjson>=3.9              # fast JSON for the vault index
+nvidia-ml-py>=12.0       # GPU stall watchdog (import name pynvml)
+pint>=0.23               # unit conversions in the engineering helpers
+
+# ---- Typhon plugins (cameras, triggers, analysis) ----
+opencv-python>=4.8       # homography, lens, event analysis, EVK4 layers
+pyserial>=3.5            # PLC / Buffer and pick serial links (import serial)
+# Optris thermal cameras (typhon_plugins/optris/): Optris's own SDK, pure
+# Python over ctypes, native library in the wheel (Windows, Linux).
+# Proprietary Optris EULA, free to use with an Optris camera.
+optris-sdk>=12.0
+pypylon>=3.0             # Basler cameras (also needs the pylon runtime)
+napari[all]>=0.5         # Layer defects paint window (runs in its own
+                         # process with PyQt6, never inside Council's PySide6)
+
+# ---- Building the .exe ----
+# PyInstaller is only for building Council.exe: pip install pyinstaller,
+# then build.bat.

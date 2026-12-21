@@ -606,6 +606,12 @@ The same folder, manifest, review and approval apply to:
   camera with none gives `None`. A window's frames go to the saver thread
   one by one as they come (`Saver.put_call`), so they are written and added
   to the max and sum without the window being held in memory.
+  Its pulse codes (21 December 2026) show a plugin timing pulses on a
+  line by reading `states([line])` itself, about every millisecond on a
+  thread of its own, rather than counting edges, so it knows a rising
+  edge from a falling one. A frame waits in the buffer for a set lag
+  before picks and windows see it, so a code known only when its pulse
+  ends can still act from when the pulse started.
   The built-in Layer defects (`typhon_plugins/layer_defects/`, guide
   `docs/typhon_layer_defects.md`) is a panel, datasets and run-hooks
   feature whose numpy, scipy and scikit-learn code is in

@@ -291,6 +291,85 @@ OPTIONAL_FEATURES: List[FeatureSpec] = [
         ),
         impact="low",
     ),
+    # The plugins' packages (2026-12-16: every package is required, so the
+    # report names a plugin package that a new machine is missing).
+    FeatureSpec(
+        name="Typhon image processing (OpenCV)",
+        modules=["cv2"],
+        install="pip install opencv-python",
+        description="Homography, lens, event analysis and EVK4 layer plugins.",
+        impact="high",
+    ),
+    FeatureSpec(
+        name="Basler cameras (pypylon)",
+        modules=["pypylon"],
+        install="pip install pypylon",
+        description="Typhon's Basler camera plugin (also needs the pylon runtime).",
+        impact="high",
+    ),
+    FeatureSpec(
+        name="Optris thermal cameras (optris-sdk)",
+        modules=["optris_sdk"],
+        install="pip install optris-sdk",
+        description="Typhon's Optris thermal camera plugin.",
+        impact="med",
+    ),
+    FeatureSpec(
+        name="Serial links (pyserial)",
+        modules=["serial"],
+        install="pip install pyserial",
+        description="The PLC trigger and Buffer and pick serial links.",
+        impact="med",
+    ),
+    FeatureSpec(
+        name="Layer defects painting (napari)",
+        modules=["napari"],
+        install='pip install "napari[all]"',
+        description="Typhon's Layer defects paint window.",
+        impact="med",
+    ),
+    FeatureSpec(
+        name="Build tab code checks (pytest, pyflakes)",
+        modules=["pytest", "pyflakes"],
+        install="pip install pytest pyflakes",
+        description="Tests and checks of the code the Build tab writes.",
+        impact="med",
+    ),
+    FeatureSpec(
+        name="Node keys (cryptography)",
+        modules=["cryptography"],
+        install="pip install cryptography",
+        description="Keys for Raspberry Pi and other Council nodes.",
+        impact="low",
+    ),
+    FeatureSpec(
+        name="Structured output checks (jsonschema)",
+        modules=["jsonschema"],
+        install="pip install jsonschema",
+        description="Checks model answers against a JSON schema.",
+        impact="low",
+    ),
+    FeatureSpec(
+        name="GPU stall watchdog (nvidia-ml-py)",
+        modules=["pynvml"],
+        install="pip install nvidia-ml-py",
+        description="Reads GPU use to tell a stalled model from a busy one.",
+        impact="low",
+    ),
+    FeatureSpec(
+        name="Engineering units (pint)",
+        modules=["pint"],
+        install="pip install pint",
+        description="Unit conversions in the engineering helpers.",
+        impact="low",
+    ),
+    FeatureSpec(
+        name="Treemap plots (squarify)",
+        modules=["squarify"],
+        install="pip install squarify",
+        description="The Grapher's treemap plot type.",
+        impact="low",
+    ),
 ]
 
 

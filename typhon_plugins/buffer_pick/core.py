@@ -59,7 +59,31 @@ UNITS: Tuple[str, ...] = (UNIT_FRAMES, UNIT_SECONDS)
 #: (before and after it), or every frame from a start to a stop.
 MODE_AROUND = "Frames around one message"
 MODE_WINDOW = "Everything from a start to a stop"
-MODES: Tuple[str, ...] = (MODE_AROUND, MODE_WINDOW)
+#: Pulse codes on one wire (Andy, 21 December 2026): an RTC card's layer
+#: signals into a camera's input line, told apart by how long each pulse
+#: is: "capture now" (a pick of the frames at the pulse), "start
+#: acquisition" (a window opens) and "end acquisition" (it closes).
+MODE_PULSES = "Pulse codes from a line (capture / start / end)"
+MODES: Tuple[str, ...] = (MODE_AROUND, MODE_WINDOW, MODE_PULSES)
+#: What a pulse code does.
+CODE_CAPTURE = "capture"
+CODE_START = "start"
+CODE_END = "end"
+CODES: Tuple[str, ...] = (CODE_CAPTURE, CODE_START, CODE_END)
+CODE_WORDS: Dict[str, str] = {CODE_CAPTURE: "Capture now",
+                              CODE_START: "Start acquisition",
+                              CODE_END: "End acquisition"}
+#: The shortest pulse length (ms) a code may have, and the shortest a
+#: code's range may reach down to: the line is read every millisecond or
+#: two over the camera's cable, so shorter pulses cannot be timed.
+MIN_CODE_MS = 5.0
+MIN_RANGE_MS = 2.0
+#: Codes' lengths must be at least this far apart (ms).
+MIN_CODE_APART_MS = 3.0
+#: Added to the longest code's longest length to get how long a frame
+#: waits before it is offered to picks and windows (pulse mode): time for
+#: the pulse to end and be read.
+DECIDE_MARGIN_S = 0.05
 #: Where a window's start and stop come from: two serial messages, or one
 #: of a camera's input lines going on and then off.
 FROM_SERIAL = "Serial: a start message, then a stop message"
@@ -171,6 +195,20 @@ class PickSettings:
     #: buffer) and after its stop, in `unit`.
     pad_before: float = 0.0
     pad_after: float = 0.0
+    #: Pulse codes (MODE_PULSES): each code's length in ms and how far a
+    #: pulse may be from it in per cent; the least time between one pulse
+    #: ending and the next starting (closer pulses are ignored, 0: no
+    #: limit); and what "capture now" saves, in `unit` (before: frames
+    #: handed over up to the pulse's start; after: from it on).
+    capture_ms: float = 5.0
+    capture_tol: float = 40.0
+    start_ms: float = 20.0
+    start_tol: float = 25.0
+    end_ms: float = 50.0
+    end_tol: float = 20.0
+    min_gap_ms: float = 10.0
+    capture_before: float = 0.0
+    capture_after: float = 1.0
 
     def chosen(self) -> Tuple[str, ...]:
         """The cameras ticked, or () for every one."""
@@ -220,6 +258,11 @@ class PickSettings:
             made.window_from = FROM_SERIAL
         if made.line_active not in LINE_ACTIVE:
             made.line_active = LINE_HIGH
+        for name in ("capture_ms", "start_ms", "end_ms", "min_gap_ms",
+                     "capture_before", "capture_after"):
+            setattr(made, name, max(0.0, getattr(made, name)))
+        for name in ("capture_tol", "start_tol", "end_tol"):
+            setattr(made, name, min(95.0, max(0.0, getattr(made, name))))
         made.pad_before = max(0.0, made.pad_before)
         made.pad_after = max(0.0, made.pad_after)
         made.before = max(0.0, made.before)
@@ -246,9 +289,68 @@ class PickSettings:
         return self.mode == MODE_WINDOW
 
     @property
+    def pulses(self) -> bool:
+        """Pulse codes on a camera's input line."""
+        return self.mode == MODE_PULSES
+
+    @property
     def from_line(self) -> bool:
-        """A window opened and closed by a camera's input line."""
-        return self.window and self.window_from == FROM_LINE
+        """A camera's input line drives the run (a window opened and
+        closed by it, or pulse codes)."""
+        return self.pulses or (self.window and self.window_from == FROM_LINE)
+
+    def code_ranges(self) -> List[Tuple[str, float, float]]:
+        """(code, shortest, longest) in seconds, shortest code first."""
+        out = []
+        for code in CODES:
+            ms = float(getattr(self, f"{code}_ms"))
+            tol = float(getattr(self, f"{code}_tol")) / 100.0
+            out.append((code, ms * (1 - tol) / 1000.0,
+                        ms * (1 + tol) / 1000.0))
+        return sorted(out, key=lambda r: r[1])
+
+    def classify(self, width_s: float) -> str:
+        """The code whose range holds a pulse `width_s` long, or ""."""
+        for code, lo, hi in self.code_ranges():
+            if lo - EPS <= width_s <= hi + EPS:
+                return code
+        return ""
+
+    def decision_lag(self) -> float:
+        """Pulse mode: how long (s) a frame waits before picks and windows
+        see it — the longest code's longest length plus a margin, so a
+        pulse is known before the frames after its start are handed on.
+        0 in the other modes."""
+        if not self.pulses:
+            return 0.0
+        return max(hi for _, _, hi in self.code_ranges()) + DECIDE_MARGIN_S
+
+    def codes_problem(self) -> str:
+        """Why the pulse codes cannot be told apart, or ""."""
+        named = {c: CODE_WORDS[c] for c in CODES}
+        for code in CODES:
+            ms = float(getattr(self, f"{code}_ms"))
+            if ms < MIN_CODE_MS:
+                return (f"{named[code]} is {_num(ms)} ms: a code must be at "
+                        f"least {_num(MIN_CODE_MS)} ms long")
+        ranges = self.code_ranges()
+        for code, lo, _ in ranges:
+            if lo * 1000.0 < MIN_RANGE_MS - EPS:
+                return (f"{named[code]}'s tolerance reaches down to "
+                        f"{lo * 1000:.1f} ms: keep it above "
+                        f"{_num(MIN_RANGE_MS)} ms (a smaller tolerance)")
+        for (a, alo, ahi), (b, blo, bhi) in zip(ranges, ranges[1:]):
+            a_ms = float(getattr(self, f"{a}_ms"))
+            b_ms = float(getattr(self, f"{b}_ms"))
+            if abs(b_ms - a_ms) < MIN_CODE_APART_MS - EPS:
+                return (f"{named[a]} and {named[b]} are less than "
+                        f"{_num(MIN_CODE_APART_MS)} ms apart")
+            if blo <= ahi + EPS:
+                return (f"{named[a]} ({alo * 1000:.1f}-{ahi * 1000:.1f} ms) "
+                        f"and {named[b]} ({blo * 1000:.1f}-"
+                        f"{bhi * 1000:.1f} ms) overlap: make the lengths "
+                        f"further apart or the tolerances smaller")
+        return ""
 
     @property
     def uses_serial(self) -> bool:
@@ -267,6 +369,16 @@ class PickSettings:
                     return str(exc)
         if not (self.save_frames or self.save_max or self.save_sum):
             return "nothing to save: tick frames, max or sum"
+        if self.pulses:
+            if not str(self.line).strip():
+                return "no input line chosen (Line1, Line2 ...)"
+            why = self.codes_problem()
+            if why:
+                return why
+            if self.capture_before <= 0 and self.capture_after <= 0:
+                return ("capture now keeps 0 frames before and 0 after: "
+                        "it would save nothing")
+            return ""
         if self.window:
             if self.from_line:
                 if not str(self.line).strip():
@@ -287,6 +399,8 @@ class PickSettings:
     def keep_before(self) -> float:
         """How much the buffer holds back: a pick's "before", or a
         window's frames before its start."""
+        if self.pulses:
+            return max(self.pad_before, self.capture_before)
         return self.pad_before if self.window else self.before
 
     def simulated_texts(self) -> Tuple[str, ...]:
@@ -301,6 +415,15 @@ class PickSettings:
         saves = [w for on, w in ((self.save_frames, "frames"),
                                  (self.save_max, "max"),
                                  (self.save_sum, "sum")) if on]
+        if self.pulses:
+            cam = self.line_camera or "the first buffered camera"
+            codes = ", ".join(
+                f"{CODE_WORDS[c].lower()} {_num(getattr(self, c + '_ms'))} "
+                f"ms ±{_num(getattr(self, c + '_tol'))}%" for c in CODES)
+            return (f"pulses on {cam}'s {self.line} ({codes}); capture "
+                    f"keeps {_num(self.capture_before)} {unit} before, "
+                    f"{_num(self.capture_after)} {unit} after; saves "
+                    f"{', '.join(saves)}")
         if self.window:
             if self.from_line:
                 cam = self.line_camera or "the first buffered camera"
@@ -351,6 +474,139 @@ def window_action(settings: PickSettings, message: str, is_open: bool
     if not is_open and start and start in text:
         return OPEN
     return ""
+
+
+@dataclass
+class Pulse:
+    """One pulse on the line: when it started and ended (this PC's
+    perf_counter, as the frames' times), its length, the code it was
+    taken as ("" for none) and why it was ignored, if it was."""
+    t_start: float
+    t_end: float
+    code: str = ""
+    ignored: str = ""
+
+    @property
+    def width_s(self) -> float:
+        return self.t_end - self.t_start
+
+    def words(self) -> str:
+        ms = f"{self.width_s * 1000:.1f} ms pulse"
+        if self.ignored:
+            return f"{ms}: ignored ({self.ignored})"
+        return f"{ms}: {CODE_WORDS.get(self.code, self.code)}"
+
+
+class PulseDecoder:
+    """A line's levels into pulses. `feed(t, on)` with each level read (or
+    each edge) and its time; a pulse is given back when it ends, with its
+    code. A pulse that was already on when watching began is ignored, as
+    is one that starts sooner than `min_gap_ms` after the last one ended
+    (counted from the last pulse that ended, kept or not)."""
+
+    def __init__(self, settings: PickSettings, on_at_start: bool = False,
+                 t0: float = 0.0) -> None:
+        self.settings = settings
+        self.on = bool(on_at_start)
+        self._rise: Optional[float] = None
+        self._was_on_at_start = bool(on_at_start)
+        self._last_fall: Optional[float] = None
+        self.started = t0
+        self.counts: Dict[str, int] = {c: 0 for c in CODES}
+        self.ignored = 0
+
+    def feed(self, t: float, on: bool) -> Optional[Pulse]:
+        on = bool(on)
+        if on == self.on:
+            return None
+        self.on = on
+        if on:
+            self._rise = float(t)
+            self._was_on_at_start = False
+            return None
+        rise, self._rise = self._rise, None
+        fall_before, self._last_fall = self._last_fall, float(t)
+        if rise is None:
+            if self._was_on_at_start:
+                self._was_on_at_start = False
+                pulse = Pulse(self.started, float(t), "",
+                              "the line was already on when watching began")
+                self.ignored += 1
+                return pulse
+            return None
+        pulse = Pulse(rise, float(t))
+        gap = self.settings.min_gap_ms / 1000.0
+        if fall_before is not None and gap > 0 and \
+                rise - fall_before < gap - EPS:
+            pulse.ignored = (f"{(rise - fall_before) * 1000:.1f} ms after "
+                             f"the last pulse, under the "
+                             f"{_num(self.settings.min_gap_ms)} ms gap")
+            self.ignored += 1
+            return pulse
+        pulse.code = self.settings.classify(pulse.width_s)
+        if not pulse.code:
+            pulse.ignored = "matches no code"
+            self.ignored += 1
+        else:
+            self.counts[pulse.code] += 1
+        return pulse
+
+    @property
+    def rising_at(self) -> Optional[float]:
+        """When the pulse now on started (None: the line is off)."""
+        return self._rise
+
+
+#: Pulses within this share of each other's length are one group when
+#: lengths are learned.
+LEARN_SPLIT = 0.2
+
+
+def learn_groups(widths_s: List[float]) -> List[Dict[str, float]]:
+    """Pulse lengths (s) seen on the line, grouped: each group's middle
+    length, shortest, longest (ms) and how many, shortest group first. A
+    new group starts where the next length is more than LEARN_SPLIT (and
+    more than 1.5 ms) longer than the one before."""
+    ms = sorted(w * 1000.0 for w in widths_s if w > 0)
+    groups: List[List[float]] = []
+    for value in ms:
+        if groups and value - groups[-1][-1] <= max(
+                1.5, groups[-1][-1] * LEARN_SPLIT):
+            groups[-1].append(value)
+        else:
+            groups.append([value])
+    out = []
+    for g in groups:
+        out.append({"ms": round(g[len(g) // 2], 1), "shortest": round(g[0], 1),
+                    "longest": round(g[-1], 1), "count": len(g)})
+    return out
+
+
+def learned_settings(groups: List[Dict[str, float]]) -> Dict[str, float]:
+    """Settings from three learned groups (shortest is capture, then
+    start, then end): each length the group's middle, each tolerance
+    wide enough for what was seen plus half again (at least 10%), cut back
+    so neighbours do not overlap. {} unless exactly three groups."""
+    if len(groups) != 3:
+        return {}
+    out: Dict[str, float] = {}
+    tols = []
+    for g in groups:
+        spread = max(g["ms"] - g["shortest"], g["longest"] - g["ms"])
+        tols.append(max(10.0, 150.0 * spread / g["ms"]))
+    # Neighbours: each range may reach at most 45% of the way to the next.
+    for i in range(3):
+        ms = groups[i]["ms"]
+        room = []
+        if i > 0:
+            room.append(0.45 * (ms - groups[i - 1]["ms"]) / ms * 100.0)
+        if i < 2:
+            room.append(0.45 * (groups[i + 1]["ms"] - ms) / ms * 100.0)
+        tols[i] = min([tols[i]] + room)
+    for code, g, tol in zip(CODES, groups, tols):
+        out[f"{code}_ms"] = float(g["ms"])
+        out[f"{code}_tol"] = float(round(tol, 1))
+    return out
 
 
 class Splitter:
@@ -473,6 +729,8 @@ class Pick:
     short_before: int = 0
     done: bool = False
     status: str = ""
+    #: "around" (a message's pick) or "capture" (a capture pulse's)
+    kind: str = "around"
 
     def take(self, held: Held) -> bool:
         """`held` is offered as an "after" frame; True once complete (the
@@ -622,6 +880,11 @@ class BufferGate:
         self.picks = 0
         self.closed = False
         self.started = clock()
+        #: Pulse mode: a frame waits this long (s) in `_pending` before
+        #: picks and windows see it, so that a pulse known only when it
+        #: ends can still act from the moment it started. 0: at once.
+        self.lag = float(settings.decision_lag())
+        self._pending: Deque[Held] = deque()
 
     # -- the gate ----------------------------------------------------------
     def tag(self, frame: Any) -> Any:
@@ -645,41 +908,82 @@ class BufferGate:
             return
         held = Held(frame, self._clock(), int(getattr(image, "nbytes", 0)))
         done: List[Pick] = []
+        ended: List[Window] = []
         with self._lock:
             self.frames_seen += 1
-            for pick in list(self._waiting):
-                if pick.take(held):
-                    self._waiting.remove(pick)
-                    done.append(pick)
-            ended: List[Window] = []
-            for win in list(self._windows):
-                if win.open:
-                    self._send(win, held, "between")
-                elif win.after_full(held, held.t):
-                    ended.append(win)
-                else:
-                    self._send(win, held, "after")
-                    if win.after_full(None, held.t):
-                        ended.append(win)
-            for win in ended:
-                self._windows.remove(win)
-            self._ring.append(held)
-            self._bytes += held.nbytes
+            if self.lag <= 0:
+                self._offer(held, done, ended)
+                self._ring.append(held)
+                self._bytes += held.nbytes
+            else:
+                # The buffer has it at once (a pulse's "before" frames);
+                # picks and windows once it is `lag` old.
+                self._ring.append(held)
+                self._bytes += held.nbytes
+                self._pending.append(held)
+                self._release(held.t - self.lag, done, ended)
             self._trim(held.t)
         for pick in done:
             self._finish(pick, "ok")
         for win in ended:
             self._finish_window(win, "ok")
 
+    def _release(self, upto: float, done: List[Pick],
+                 ended: List[Window]) -> None:
+        """Pending frames handed over at or before `upto` offered to the
+        picks and windows (under the lock)."""
+        while self._pending and self._pending[0].t <= upto:
+            self._offer(self._pending.popleft(), done, ended)
+
+    def _offer(self, held: Held, done: List[Pick],
+               ended: List[Window]) -> None:
+        """`held` to every waiting pick and window (under the lock). With a
+        lag, a pick or window started at a time in the past takes only the
+        frames after that time (the earlier ones were its "before"), and a
+        window stopped in the past takes the frames up to its stop as
+        "between"."""
+        lagged = self.lag > 0
+        for pick in list(self._waiting):
+            if lagged and held.t <= pick.t:
+                continue
+            if pick.take(held):
+                self._waiting.remove(pick)
+                done.append(pick)
+        for win in list(self._windows):
+            if win in ended or (lagged and held.t <= win.t):
+                continue
+            if win.open or (lagged and win.t_stop is not None
+                            and held.t <= win.t_stop):
+                self._send(win, held, "between")
+            elif win.after_full(held, held.t):
+                ended.append(win)
+                self._windows.remove(win)
+            else:
+                self._send(win, held, "after")
+                if win.after_full(None, held.t):
+                    ended.append(win)
+                    self._windows.remove(win)
+
     def _trim(self, now: float) -> None:
         s = self.settings
         before = s.keep_before()
         if s.unit == UNIT_FRAMES:
             keep = max(0, int(math.ceil(before)))
+            if self.lag > 0:
+                # and every frame young enough that a pulse still being
+                # timed may have started before it
+                # (twice the lag: a pulse read late is still served)
+                young = 0
+                for held in reversed(self._ring):
+                    if now - held.t > 2 * self.lag:
+                        break
+                    young += 1
+                keep += young + 1
             while len(self._ring) > keep:
                 self._drop()
         else:
-            while self._ring and now - self._ring[0].t > before + 0.05:
+            while self._ring and now - self._ring[0].t > \
+                    before + 2 * self.lag + 0.05:
                 self._drop()
         while self._ring and self._bytes > self._limit:
             self._drop()
@@ -691,27 +995,43 @@ class BufferGate:
 
     # -- picks ---------------------------------------------------------------
     def pick(self, number: int, message: str,
-             t: Optional[float] = None) -> Pick:
-        """A pick of the frames around `t` (now). Its "before" frames are
-        taken at once; it completes as its "after" frames arrive."""
+             t: Optional[float] = None, before: Optional[float] = None,
+             after: Optional[float] = None, kind: str = "around") -> Pick:
+        """A pick of the frames around `t` (now): `before` and `after` in
+        the settings' unit (default: the settings' own). Its "before"
+        frames are taken at once; it completes as its "after" frames
+        arrive. With a lag, `t` may be in the past (a pulse's start)."""
         s = self.settings
         t = self._clock() if t is None else float(t)
+        want_b = s.before if before is None else max(0.0, float(before))
+        want_a = s.after if after is None else max(0.0, float(after))
         made = Pick(number=int(number), camera=self.camera,
                     message=str(message), t=t, wall=time.time(),
-                    unit=s.unit, want_before=s.before, want_after=s.after)
+                    unit=s.unit, want_before=want_b, want_after=want_a,
+                    kind=str(kind))
+        done: List[Pick] = []
         with self._lock:
             ring = [h for h in self._ring if h.t <= t]
             if s.unit == UNIT_FRAMES:
-                want = s.whole_frames()[0]
+                want = int(math.ceil(want_b))
                 made.before = ring[-want:] if want > 0 else []
                 made.short_before = max(0, want - len(made.before))
             else:
-                made.before = [h for h in ring if t - h.t <= s.before + EPS]
-                if self.trimmed and t - self.started > s.before and (
-                        not ring or ring[0].t > t - s.before + 0.001):
+                made.before = [h for h in ring if t - h.t <= want_b + EPS]
+                if self.trimmed and t - self.started > want_b and (
+                        not ring or ring[0].t > t - want_b + 0.001):
                     made.short_before = 1     # the memory limit let go
             self.picks += 1
             finished = made.complete_now(t) and s.unit == UNIT_FRAMES
+            if not finished and self.lag > 0:
+                # frames after `t` already offered (the pulse was known
+                # late): they are its "after" frames now
+                pending = {id(h) for h in self._pending}
+                for held in self._ring:
+                    if held.t > t and id(held) not in pending:
+                        if made.take(held):
+                            finished = True
+                            break
             if not finished:
                 self._waiting.append(made)
         if finished:
@@ -752,6 +1072,11 @@ class BufferGate:
             before, made.short_before = self._before(t, s.pad_before, s.unit)
             for held in before:
                 self._send(made, held, "before")
+            if self.lag > 0:
+                pending = {id(h) for h in self._pending}
+                for held in self._ring:
+                    if held.t > t and id(held) not in pending:
+                        self._send(made, held, "between")
             self._windows.append(made)
             self.picks += 1
         return made
@@ -764,11 +1089,13 @@ class BufferGate:
         done: List[Window] = []
         with self._lock:
             stopped = [w for w in self._windows if w.open]
+            # With a lag, frames up to the stop may still be waiting.
+            waiting = any(h.t <= t for h in self._pending)
             for win in stopped:
                 win.t_stop = t
                 win.stop_message = str(message)
                 win.stop_wall = time.time()
-                if win.after_full(None, t):
+                if not waiting and win.after_full(None, t):
                     self._windows.remove(win)
                     done.append(win)
         for win in done:
@@ -810,7 +1137,17 @@ class BufferGate:
         frame came after it (the camera stopped sending): finished now. How
         many."""
         now = self._clock()
+        done: List[Pick] = []
+        ended_now: List[Window] = []
         with self._lock:
+            if self.lag > 0:
+                # the camera slowed or stopped: waiting frames go on anyway
+                self._release(now - self.lag, done, ended_now)
+                if not self._pending:
+                    for w in [w for w in self._windows if not w.open
+                              and w.after_full(None, now)]:
+                        self._windows.remove(w)
+                        ended_now.append(w)
             over = [p for p in self._waiting if p.unit == UNIT_SECONDS
                     and p.complete_now(now)]
             for p in over:
@@ -819,23 +1156,31 @@ class BufferGate:
                      and w.unit == UNIT_SECONDS and w.after_full(None, now)]
             for w in ended:
                 self._windows.remove(w)
-        for p in over:
+        for p in done + over:
             self._finish(p, "ok")
-        for w in ended:
+        for w in ended_now + ended:
             self._finish_window(w, "ok")
-        return len(over) + len(ended)
+        return len(done) + len(over) + len(ended_now) + len(ended)
 
     def close(self, why: str = "the run ended") -> int:
         """No more frames: picks still waiting are saved with what they
         have, marked cut short; the buffer lets go. How many were cut."""
+        done: List[Pick] = []
+        ended: List[Window] = []
         with self._lock:
             self.closed = True
+            # every frame still waiting goes to its picks and windows first
+            self._release(float("inf"), done, ended)
             waiting, self._waiting = self._waiting, []
             windows, self._windows = self._windows, []
             self._ring.clear()
             self._bytes = 0
         now = self._clock()
         cut = 0
+        for p in done:
+            self._finish(p, "ok")
+        for w in ended:
+            self._finish_window(w, "ok")
         for p in waiting:
             if p.complete_now(now):
                 self._finish(p, "ok")
@@ -1101,7 +1446,7 @@ def save_pick(gate: BufferGate, pick: Pick) -> Dict[str, Any]:
         "first_frame": _index(frames[0].frame) if frames else "",
         "last_frame": _index(frames[-1].frame) if frames else "",
         "frames_saved": 0, "max_file": "", "sum_file": "", "sum_type": "",
-        "folder": "", "status": pick.status, "note": "", "kind": "around"}
+        "folder": "", "status": pick.status, "note": "", "kind": pick.kind}
     notes = []
     top_folder = gate.picked_folder()
     if top_folder is None:
@@ -1110,7 +1455,8 @@ def save_pick(gate: BufferGate, pick: Pick) -> Dict[str, Any]:
     if not frames:
         row["status"] = "nothing to save: no frames in the buffer"
         return row
-    folder = free_folder(top_folder, f"pick_{pick.number:04d}")
+    prefix = "capture" if pick.kind == "capture" else "pick"
+    folder = free_folder(top_folder, f"{prefix}_{pick.number:04d}")
     row["folder"] = folder.name
     images = [h.frame.image for h in frames]
     if s.save_frames:
@@ -1277,6 +1623,34 @@ def _index(frame: Any) -> Any:
 
 _CSV_LOCK = threading.Lock()
 
+#: pulses.csv (pulse mode): one row per pulse on the line.
+PULSES_CSV = "pulses.csv"
+PULSES_COLUMNS = ("pulse", "started", "length_ms", "taken_as", "did",
+                  "ignored", "line")
+
+
+def pulse_row(number: int, pulse: Pulse, wall: float, did: str,
+              line: str) -> Dict[str, Any]:
+    """A row of pulses.csv for `pulse` (`wall`: this PC's clock at its
+    start)."""
+    return {"pulse": int(number), "started": _stamp(wall),
+            "length_ms": f"{pulse.width_s * 1000:.2f}",
+            "taken_as": CODE_WORDS.get(pulse.code, ""), "did": did,
+            "ignored": pulse.ignored, "line": line}
+
+
+def append_pulse_row(folder: Path, row: Mapping[str, Any]) -> None:
+    """`row` added to `folder`/pulses.csv (the folder made if need be)."""
+    with _CSV_LOCK:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / PULSES_CSV
+        new = not path.exists()
+        with open(path, "a", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=PULSES_COLUMNS)
+            if new:
+                writer.writeheader()
+            writer.writerow({k: row.get(k, "") for k in PULSES_COLUMNS})
+
 
 def _append_row(path: Path, row: Mapping[str, Any]) -> None:
     with _CSV_LOCK:
@@ -1387,7 +1761,8 @@ def rows_text(rows: List[Mapping[str, Any]]) -> str:
         if row.get("kind") == "window":
             got = (f"{row.get('before_got', 0)}+{row.get('between_got', 0)}"
                    f"+{row.get('after_got', 0)}")
-        what = "window" if row.get("kind") == "window" else "pick"
+        what = {"window": "window", "capture": "capture"}.get(
+            str(row.get("kind")), "pick")
         out.write(f"{what} {row.get('pick')} ({row.get('camera')}): {got} "
                   f"frames, {row.get('status', '')}"
                   f"{' - ' + row['note'] if row.get('note') else ''}\n")

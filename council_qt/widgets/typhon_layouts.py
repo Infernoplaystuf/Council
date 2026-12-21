@@ -424,108 +424,286 @@ def _icon(name: str, color: str = "#e6edf3", size: int = 16) -> QIcon:
 
 
 class _Filmstrip(QFrame):
-    """Layout G's strip of saved frames around the one on the slider.
+    """The strip of saved frames around the one on the slider (layouts E
+    and G).
 
-    The frames are the slider's own list (the CaptureReviewer's `files`);
-    a click moves the slider as a user's drag does. Small pictures are
-    made on a worker thread (a 65-megapixel PNG takes a second or two to
-    read) and kept; the strip asks for at most COUNT at a time, and none
-    while a run is being captured."""
+    The frames are the slider's own list (the CaptureReviewer's `files`),
+    or another camera's from its latest run of several cameras; a click
+    moves the slider as a user's drag does. A drop-down picks what it shows
+    (Andy, 17 December 2026): Follow view (the camera the main view shows,
+    or one row per camera while it shows Multicam), one camera, or
+    Multicam, one row per camera lined up by frame number.
+
+    SMALL PICTURES. A 65-megapixel PNG takes a second or two to read, so
+    each is read once, on a worker thread, nearest first (the cells on
+    screen, then the frames either side), and kept: in memory, and as a
+    small JPEG in a cache folder of Typhon's own (`cache_dir`, never beside
+    the pictures), named by the file's path, size and time, so a file
+    replaced is read again. None is read while a run is being captured.
+    The cache deletes itself when another folder is picked, when the strip
+    goes (another layout) and when Typhon closes (Andy, 17 December 2026:
+    "so it doesn't get bogged down over time"). The cells are only redrawn
+    when what they show changes.
+
+    A frame deleted from the folder (Explorer) shows "missing" until the
+    slider lists the folder again (it watches it: CaptureReviewer)."""
 
     COUNT = 11
     THUMB = QSize(96, 64)
+    ROWS = 4
+    TICK_MS = 150
+    FOLLOW = "Follow view"
+    MULTICAM = "Multicam"
+    CACHE = "filmstrip_cache"
 
-    def __init__(self, parent: QWidget, app: Any) -> None:
+    def __init__(self, parent: QWidget, app: Any,
+                 cache_dir: Optional[Path] = None, source: Any = None,
+                 tiles: Any = None) -> None:
         super().__init__(parent)
+        import threading
         self.app = app
+        self.source = source
+        self.tiles = tiles
+        self.cache_dir = Path(cache_dir) if cache_dir else None
         self.setObjectName("tyFilm")
-        self.setFixedHeight(self.THUMB.height() + 16)
         self.setStyleSheet("QFrame#tyFilm { background: transparent; }"
                            " QToolButton { border: 2px solid transparent;"
                            " border-radius: 6px; background: #1d232b;"
                            " color: #9aa7b4; font: 8pt 'Segoe UI'; }"
-                           " QToolButton:checked { border-color: #2bb3c0; }")
-        self.row = QHBoxLayout(self)
-        self.row.setContentsMargins(0, 4, 0, 4)
-        self.row.setSpacing(8)
-        self.cells: List[QToolButton] = []
-        for _ in range(self.COUNT):
-            cell = QToolButton(self)
-            cell.setCheckable(True)
-            cell.setFixedSize(self.THUMB.width(), self.THUMB.height())
-            cell.setIconSize(self.THUMB - QSize(6, 6))
-            cell.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-            cell.clicked.connect(lambda _c=False, c=cell: self._go(c))
-            cell.hide()
-            self.row.addWidget(cell)
-            self.cells.append(cell)
-        self.row.addStretch(1)
-        self._thumbs: Dict[str, QImage] = {}
-        self._asked: set = set()
-        self._pool = None
+                           " QToolButton:checked { border-color: #2bb3c0; }"
+                           " QLabel { color: #9aa7b4; font: 8pt 'Segoe UI';"
+                           " background: transparent; }")
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 4, 0, 4)
+        outer.setSpacing(8)
+        side = QVBoxLayout()
+        side.setSpacing(4)
+        self.which = QComboBox(self)
+        self.which.setObjectName("tyFilmWhich")
+        self.which.setToolTip("Which camera's saved frames the strip shows")
+        self.which.addItem(self.FOLLOW)
+        self.which.activated.connect(lambda _i: self._changed())
+        side.addWidget(self.which)
+        side.addStretch(1)
+        outer.addLayout(side)
+        grid = QVBoxLayout()
+        grid.setSpacing(6)
+        outer.addLayout(grid, 1)
+        self.labels: List[QLabel] = []
+        self.rows: List[List[QToolButton]] = []
+        self.row_widgets: List[QWidget] = []
+        for _r in range(self.ROWS):
+            holder = QWidget(self)
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            lab = QLabel("", holder)
+            lab.setFixedWidth(46)
+            row.addWidget(lab)
+            cells = []
+            for _ in range(self.COUNT):
+                cell = QToolButton(holder)
+                cell.setCheckable(True)
+                cell.setFixedSize(self.THUMB.width(), self.THUMB.height())
+                cell.setIconSize(self.THUMB - QSize(6, 6))
+                cell.setToolButtonStyle(
+                    Qt.ToolButtonStyle.ToolButtonIconOnly)
+                cell.clicked.connect(lambda _c=False, c=cell: self._go(c))
+                cell.shown = None
+                cell.hide()
+                row.addWidget(cell)
+                cells.append(cell)
+            row.addStretch(1)
+            grid.addWidget(holder)
+            self.labels.append(lab)
+            self.rows.append(cells)
+            self.row_widgets.append(holder)
+        #: Kept for the tests and older callers: the first row.
+        self.cells = self.rows[0]
+        #: Small pictures ready to draw, by path; made in the GUI thread
+        #: from the worker's images.
+        self._pixmaps: Dict[str, QPixmap] = {}
+        #: The worker's output, by path (image or None when unreadable),
+        #: with the stamp it was read at.
+        self._done: Dict[str, Tuple[Any, Any]] = {}
+        self._pix_stamp: Dict[str, Any] = {}
+        self._thumbs = self._pixmaps        # older name, used by tests
+        self._stats: Dict[str, Any] = {}
+        self._stats_of: Any = None
+        self._root = None
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._want: List[Tuple[str, Any]] = []
+        self._stopping = False
+        self._worker = threading.Thread(target=self._work, daemon=True,
+                                        name="tyFilm")
+        self._worker.start()
+        self._wipe()                         # anything an earlier run left
+        try:
+            QApplication.instance().aboutToQuit.connect(self.stop)
+        except Exception:                                 # noqa: BLE001
+            pass
         self._timer = QTimer(self)
-        self._timer.setInterval(400)
+        self._timer.setInterval(self.TICK_MS)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         self.refresh()
 
+    # -- what it shows ------------------------------------------------------
+    def _reviewer(self) -> Any:
+        return getattr(self.app, "_capture_review", None)
+
     def _files(self) -> List[str]:
-        reviewer = getattr(self.app, "_capture_review", None)
-        return list(getattr(reviewer, "files", []) or [])
+        return list(getattr(self._reviewer(), "files", []) or [])
 
     def _busy(self) -> bool:
-        reviewer = getattr(self.app, "_capture_review", None)
-        return bool(getattr(reviewer, "_capturing", False))
+        return bool(getattr(self._reviewer(), "_capturing", False))
 
-    def refresh(self) -> None:
+    def _cameras(self) -> List[str]:
+        try:
+            return list(self.source.cameras()) if self.source else []
+        except Exception:                                 # noqa: BLE001
+            return []
+
+    def _camera_files(self, name: str) -> List[str]:
+        try:
+            return list(self.source.files(name)) if self.source else []
+        except Exception:                                 # noqa: BLE001
+            return []
+
+    def _fill_choice(self, cams: List[str]) -> None:
+        want = [self.FOLLOW] + cams + ([self.MULTICAM] if len(cams) > 1
+                                       else [])
+        have = [self.which.itemText(i) for i in range(self.which.count())]
+        if want == have:
+            return
+        now = self.which.currentText()
+        self.which.blockSignals(True)
+        self.which.clear()
+        self.which.addItems(want)
+        self.which.setCurrentIndex(want.index(now) if now in want else 0)
+        self.which.blockSignals(False)
+
+    def _sources(self) -> List[Tuple[str, List[str]]]:
+        """(row label, its frames) for each row shown."""
+        cams = self._cameras()
+        self._fill_choice(cams)
+        self.which.setVisible(len(cams) > 1)
+        pick = self.which.currentText()
+        multicam = pick == self.MULTICAM or (
+            pick == self.FOLLOW and len(cams) > 1 and
+            bool(getattr(self.tiles, "multicam", False)))
+        if multicam:
+            return [(c, self._camera_files(c)) for c in cams[:self.ROWS]]
+        if pick in cams:
+            return [("", self._camera_files(pick))]
+        return [("", self._files())]
+
+    def _stat(self, path: str) -> Any:
+        """(size, time) of a file, or None when it is gone. Asked again
+        each time the slider lists the folder again."""
         files = self._files()
+        if files is not self._stats_of and files != self._stats_of:
+            self._stats, self._stats_of = {}, files
+        if path not in self._stats:
+            try:
+                st = os.stat(path)
+                self._stats[path] = (st.st_size, st.st_mtime_ns)
+            except OSError:
+                self._stats[path] = None
+        return self._stats[path]
+
+    # -- the cells ----------------------------------------------------------
+    def refresh(self) -> None:
+        reviewer = self._reviewer()
+        root = getattr(reviewer, "root", None)
+        if root != self._root:
+            if self._root is not None:
+                self._wipe()                 # another folder: start afresh
+            self._root = root
+        self._take_done()
+        rows = self._sources()
         scrub = getattr(self.app, W["scrub"], None)
         at = scrub.get() if scrub is not None else 0
+        longest = max((len(f) for _l, f in rows), default=0)
         half = self.COUNT // 2
-        first = max(0, min(at - half, len(files) - self.COUNT))
-        for i, cell in enumerate(self.cells):
-            index = first + i
-            if index >= len(files):
-                cell.hide()
+        first = max(0, min(at - half, longest - self.COUNT))
+        want: List[Tuple[str, Any]] = []
+        for r, holder in enumerate(self.row_widgets):
+            if r >= len(rows):
+                holder.hide()
                 continue
-            path = files[index]
+            label, files = rows[r]
+            holder.show()
+            self.labels[r].setText(label)
+            self.labels[r].setVisible(bool(label))
+            for i, cell in enumerate(self.rows[r]):
+                index = first + i
+                if index >= len(files):
+                    if cell.isVisible():
+                        cell.hide()
+                    cell.shown = None
+                    continue
+                path = files[index]
+                stamp = self._stat(path)
+                state = self._state(path, stamp)
+                if state == "asked" and not self._busy():
+                    want.append((path, stamp))
+                self._draw(cell, index, path, state, index == at)
+        # Then the frames either side of the main row, nearest first.
+        if rows and not self._busy():
+            files = rows[0][1]
+            for step in range(1, self.COUNT + 1):
+                for index in (first + self.COUNT - 1 + step, first - step):
+                    if 0 <= index < len(files):
+                        path = files[index]
+                        stamp = self._stat(path)
+                        if self._state(path, stamp) == "asked":
+                            want.append((path, stamp))
+        with self._lock:
+            self._want = want
+        if want:
+            self._wake.set()
+        self.setFixedHeight(len(rows) * (self.THUMB.height() + 6) + 8)
+
+    def _state(self, path: str, stamp: Any) -> str:
+        if stamp is None:
+            return "missing"
+        if path in self._pixmaps and self._pix_stamp.get(path) == stamp:
+            return "ready"
+        done = self._done.get(path)
+        if done is not None and done[1] == stamp and done[0] is None:
+            return "unreadable"
+        return "asked"
+
+    def _draw(self, cell: QToolButton, index: int, path: str, state: str,
+              current: bool) -> None:
+        shown = (index, path, state)
+        if cell.shown != shown:
             cell.index = index
-            cell.setChecked(index == at)
-            cell.setToolTip(f"{index}: {Path(path).name}")
-            image = self._thumbs.get(path)
-            if image is not None:
-                cell.setIcon(QIcon(QPixmap.fromImage(image)))
+            cell.setToolTip(f"{index}: {Path(path).name}" +
+                            ("  (deleted)" if state == "missing" else ""))
+            if state == "ready":
+                cell.setIcon(QIcon(self._pixmaps[path]))
                 cell.setText("")
             else:
                 cell.setIcon(QIcon())
-                cell.setText(str(index))
-                if not self._busy():
-                    self._ask(path)
+                cell.setText({"missing": "missing",
+                              "unreadable": "?"}.get(state, str(index)))
+            cell.shown = shown
+        if cell.isChecked() != current:
+            cell.setChecked(current)
+        if not cell.isVisible():
             cell.show()
 
-    def _ask(self, path: str) -> None:
-        if path in self._asked:
-            return
-        self._asked.add(path)
-        if self._pool is None:
-            from concurrent.futures import ThreadPoolExecutor
-            self._pool = ThreadPoolExecutor(1, thread_name_prefix="tyFilm")
-        size = (self.THUMB.width() - 6, self.THUMB.height() - 6)
-
-        def make() -> None:
-            try:
-                from PIL import Image
-                with Image.open(path) as im:
-                    im.thumbnail(size)
-                    im = im.convert("RGB")
-                    data = im.tobytes()
-                    img = QImage(data, im.width, im.height, im.width * 3,
-                                 QImage.Format.Format_RGB888).copy()
-                self._thumbs[path] = img
-            except Exception:                             # noqa: BLE001
-                pass
-
-        self._pool.submit(make)
+    def _take_done(self) -> None:
+        """The worker's new images as pixmaps (GUI thread only)."""
+        with self._lock:
+            fresh = [(p, v) for p, v in self._done.items()
+                     if v[0] is not None and self._pix_stamp.get(p) != v[1]]
+        for path, (image, stamp) in fresh:
+            self._pixmaps[path] = QPixmap.fromImage(image)
+            self._pix_stamp[path] = stamp
 
     def _go(self, cell: QToolButton) -> None:
         scrub = getattr(self.app, W["scrub"], None)
@@ -534,11 +712,99 @@ class _Filmstrip(QFrame):
             scrub.set(int(index), notify=True)
         self.refresh()
 
+    def _changed(self) -> None:
+        for row in self.rows:
+            for cell in row:
+                cell.shown = None
+        self.refresh()
+
+    # -- the worker -------------------------------------------------------
+    def _cache_file(self, path: str, stamp: Any) -> Optional[Path]:
+        if self.cache_dir is None:
+            return None
+        import hashlib
+        key = hashlib.sha1(f"{path}|{stamp}".encode("utf-8")).hexdigest()
+        return self.cache_dir / self.CACHE / f"{key}.jpg"
+
+    def _work(self) -> None:
+        while not self._stopping:
+            self._wake.wait(1.0)
+            self._wake.clear()
+            while not self._stopping:
+                with self._lock:
+                    job = next(((p, s) for p, s in self._want
+                                if self._done.get(p, (None, None))[1] != s
+                                ), None)
+                if job is None:
+                    break
+                path, stamp = job
+                image = self._make(path, stamp)
+                with self._lock:
+                    self._done[path] = (image, stamp)
+
+    def _make(self, path: str, stamp: Any) -> Optional[QImage]:
+        size = (self.THUMB.width() - 6, self.THUMB.height() - 6)
+        cached = self._cache_file(path, stamp)
+        try:
+            from PIL import Image
+            if cached is not None and cached.is_file():
+                im = Image.open(cached)
+                im.load()
+            else:
+                with Image.open(path) as big:
+                    big.draft("RGB", (size[0] * 2, size[1] * 2))
+                    big.thumbnail(size)
+                    im = big.convert("RGB")
+                if cached is not None:
+                    try:
+                        cached.parent.mkdir(parents=True, exist_ok=True)
+                        tmp = cached.with_suffix(".tmp")
+                        im.save(tmp, "JPEG", quality=85)
+                        os.replace(tmp, cached)
+                    except OSError:
+                        pass
+            im = im.convert("RGB")
+            data = im.tobytes()
+            return QImage(data, im.width, im.height, im.width * 3,
+                          QImage.Format.Format_RGB888).copy()
+        except Exception:                                 # noqa: BLE001
+            return None
+
+    # -- the cache's end ----------------------------------------------------
+    def _wipe(self) -> None:
+        """Forget every small picture and delete the cache folder (only
+        ever our own folder of our own JPEGs)."""
+        with self._lock:
+            self._want = []
+            self._done = {}
+        self._pixmaps.clear()
+        self._pix_stamp.clear()
+        self._stats, self._stats_of = {}, None
+        for row in self.rows:
+            for cell in row:
+                cell.shown = None
+        if self.cache_dir is None:
+            return
+        folder = self.cache_dir / self.CACHE
+        try:
+            for f in folder.glob("*"):
+                if f.suffix in (".jpg", ".tmp"):
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+            folder.rmdir()
+        except OSError:
+            pass
+
     def stop(self) -> None:
-        self._timer.stop()
-        if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
-            self._pool = None
+        try:
+            self._timer.stop()
+        except RuntimeError:
+            pass
+        self._stopping = True
+        self._wake.set()
+        self._wipe()
 
 
 # ======================================================================
@@ -549,7 +815,8 @@ class TyphonLayouts(QObject):
 
     def __init__(self, app: QWidget, setup_path: Optional[Path] = None,
                  tiles: Any = None,
-                 camera: Optional[Callable[[], Any]] = None) -> None:
+                 camera: Optional[Callable[[], Any]] = None,
+                 frames: Any = None) -> None:
         super().__init__(app)
         self.app = app
         self.setup_path = setup_path
@@ -557,6 +824,9 @@ class TyphonLayouts(QObject):
         #: The camera on show: a dict with name, label and kind ("frame"
         #: or "event"), or None (layout O's chips).
         self.camera_fn = camera
+        #: The cameras and each one's saved frames (the filmstrip's
+        #: drop-down): cameras() and files(name), or None.
+        self.frames_source = frames
         from council_qt.widgets.typhon_plugin_hub import PluginHub
         self.store = _Store(setup_path)
         #: Where the plugins live in the modern layouts.
@@ -1551,7 +1821,7 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
         view.addLayout(self._viewer(), 1)
         # V's timeline under the slider (Andy, 17 December 2026): the
         # filmstrip of saved frames, as in G.
-        self._film = _Filmstrip(host, self.app)
+        self._film = self._filmstrip()
         view.addWidget(self._film)
         main.addLayout(view, 1)
         main.addWidget(self._status_bar())
@@ -1560,6 +1830,15 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
         pick(2)                       # Region open at first
         self._rail = (buttons, inspector, stack)
         self._rail_plugins = (plug_buttons, show_plugin, grid, more)
+
+    def _filmstrip(self) -> "_Filmstrip":
+        """The strip of saved frames (E, G), its cache beside the layout
+        file (Typhon's own folder), else in the temporary folder."""
+        import tempfile
+        folder = Path(self.setup_path).parent if self.setup_path else \
+            Path(tempfile.gettempdir()) / "typhon"
+        return _Filmstrip(self.host, self.app, folder, self.frames_source,
+                          self.tiles)
 
     # ----- the modern layouts' shared inspector --------------------------
     def _inspector_r(self, before: Tuple[Tuple[str, QWidget], ...] = (),
@@ -1703,7 +1982,7 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
         from council_qt.widgets.typhon_plugin_hub import PanelFolds
         host = self.host
         root.addWidget(self._dark_header(_sep(host), self._capture_buttons()))
-        self._film = _Filmstrip(host, self.app)
+        self._film = self._filmstrip()
         folds = PanelFolds(self.hub, _icon, host)
         self._folds = folds
         inspector = self._inspector_r(after=(("Plugins", folds),), first=1,
@@ -2144,8 +2423,8 @@ QToolButton#tyRailButton:hover {{ background-color: #232a33; }}
 
 def attach(app: Any, setup_path: Optional[Path] = None,
            tiles: Any = None,
-           camera: Optional[Callable[[], Any]] = None
-           ) -> Optional[TyphonLayouts]:
+           camera: Optional[Callable[[], Any]] = None,
+           frames: Any = None) -> Optional[TyphonLayouts]:
     """The Layout dropdown on a Typhon (plugins) window, laid out as last
     chosen. None for any other app (left exactly as it is)."""
     if not fits(app):
@@ -2153,7 +2432,7 @@ def attach(app: Any, setup_path: Optional[Path] = None,
     old = getattr(app, "_typhon_layouts", None)
     if old is not None:
         return old
-    layouts = TyphonLayouts(app, setup_path, tiles, camera)
+    layouts = TyphonLayouts(app, setup_path, tiles, camera, frames)
     app._typhon_layouts = layouts
     start = load_choice(setup_path)
     if start != "classic":
