@@ -448,3 +448,70 @@ def test_buffer_and_pick_sees_the_pif_inputs_as_lines(fake):
     fake.host.switch_on("typhon.buffer_pick")
     buffer_pick = fake.instance("typhon.buffer_pick")
     assert buffer_pick.camera_lines(fake.camera) == ["PIF DI1", "PIF DI2"]
+
+
+# ======================================================================
+# Buffer and pick's pulse codes from the PIF (once PR 117's mode is in)
+# ======================================================================
+def _pulse_mode():
+    try:
+        from typhon_plugins.buffer_pick import core
+    except Exception:                                       # noqa: BLE001
+        return None
+    return core if hasattr(core, "MODE_PULSES") else None
+
+
+@needs_sdk
+@pytest.mark.skipif(_pulse_mode() is None,
+                    reason="Buffer and pick has no pulse codes here yet")
+def test_pulse_codes_on_the_pif_input_are_told_apart(plugin, device,
+                                                     tmp_path):
+    """The RTC card's one wire into the PIF: capture / start / end told
+    apart by length, read through the SDK by Buffer and pick's own line
+    reader (lengths as the guide suggests for a thermal camera)."""
+    from types import SimpleNamespace
+
+    from typhon_plugins.buffer_pick.plugin import BufferPickPlugin
+    from typhon_plugins.trigger import gate_wraps
+
+    core = _pulse_mode()
+    facet = plugin.facet(device, "hardware_trigger")
+    picker = BufferPickPlugin()
+    handles = {"cam1": SimpleNamespace(kind="frame", connected=True,
+                                       facet=lambda n: facet
+                                       if n == "hardware_trigger" else None)}
+    picker.activate(SimpleNamespace(settings=lambda: {},
+                                    save_settings=lambda v: None,
+                                    say=lambda t: None,
+                                    cameras=lambda: handles))
+
+    class Books:
+        summary = {"triggers": 0}
+
+        def tag(self, frame):
+            return None
+
+    try:
+        picker.update_settings({
+            "enabled": True, "mode": core.MODE_PULSES, "line": "PIF DI1",
+            "line_camera": "cam1", "capture_ms": 60, "start_ms": 150,
+            "end_ms": 300, "min_gap_ms": 40})
+        gate_wraps.wrap("cam1", Books(), "runO", tmp_path, 30.0)
+        plan = api.RunPlan(base="runO", cameras={
+            "cam1": api.RunCamera(name="cam1", kind="frame", capture={
+                "mode": api.MODE_SNAPSHOT})})
+        assert picker.check_start(plan) == ""
+        picker.on_run_started(api.RunInfo(run="runO",
+                                          folders={"cam1": tmp_path}))
+        assert picker.poller is not None, "the PIF input's level is read"
+        for width in (0.060, 0.150, 0.300):
+            device.simulate_pif_input("PIF DI1", True)
+            time.sleep(width)
+            device.simulate_pif_input("PIF DI1", False)
+            time.sleep(0.12)
+        assert wait_for(lambda: picker.pulses >= 3, 3.0), picker.pulse_log
+        log = "\n".join(picker.pulse_log)
+        assert "Capture now" in log and "Start acquisition" in log and \
+            "End acquisition" in log, log
+    finally:
+        picker.deactivate()
