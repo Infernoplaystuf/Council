@@ -332,6 +332,14 @@ same list.
   set per machine, the baud rate an editable drop-down; Triggering's gate
   wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
   every frame): `docs/typhon_buffer_pick.md`.
+- The NIR trigger helper plugin (`typhon_plugins/nir_link/`: triggers of
+  the rig's cameras linked to a NIR camera, a trigger of one starting its
+  window and one of another (or the same, toggling XOXO) stopping it, the
+  NIR frames in between added into a max and a 32-bit sum in
+  `<run>_nir/window_NNNN/` with `windows.csv`; trigger counts read from
+  each camera's books every millisecond through Triggering's gate
+  wrappers; Buffer and pick's window code reused):
+  `docs/typhon_nir_link.md`.
 - The Layer defects plugin (`typhon_plugins/layer_defects/`: Peregrine-style
   pixel annotation of print-layer pictures in napari, run as its own
   program; classes, sets of masks, a random-forest pixel model trained

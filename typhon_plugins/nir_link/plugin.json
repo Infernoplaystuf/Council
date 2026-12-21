@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "typhon.nir_link",
+  "short": "nirlink",
+  "name": "NIR trigger helper",
+  "version": "0.1.0",
+  "api": "1.0",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:NirLinkPlugin",
+  "needs": [],
+  "python": [],
+  "contributes": [
+    "panel",
+    "run_hooks"
+  ],
+  "files": [],
+  "network": "none"
+}

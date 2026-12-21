@@ -307,6 +307,10 @@ at 9600 baud.
   with its `_pending` frames (`_release`, `_offer`): picks and windows may
   start or stop at a time in the past. The plugin's `LinePoller` reads the
   level through the `hardware_trigger` facet's `states()`.
+- The NIR trigger helper (`typhon_plugins/nir_link/`,
+  `docs/typhon_nir_link.md`) reuses `BufferGate`'s windows for its NIR
+  cameras: `BufferGate.csv_name` and `picked_folder()` name its CSV and
+  folder.
 - Tests: `tests/test_typhon_plugins_buffer_pick_pulses.py` for the pulse
   codes, and `tests/test_typhon_plugins_buffer_pick.py`. They cover the buffer,
   frames and seconds, the memory limit, max and sum, the files, the serial
