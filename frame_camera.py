@@ -3489,7 +3489,8 @@ def _attach_layouts(app: Any) -> None:
             return {"name": slot.name, "label": info.label,
                     "kind": info.kind}
 
-        typhon_layouts.attach(app, _LIVE.setup_path, _LIVE.tiles, shown)
+        typhon_layouts.attach(app, _LIVE.setup_path, _LIVE.tiles, shown,
+                              _PopSource())
     except Exception as exc:                              # noqa: BLE001
         # A layout must never stop the camera window from opening.
         import sys as _sys

@@ -98,6 +98,29 @@ the grid's search and pins, the palette's results and recent list, dock
 tabs (a plugin switched off while docked), chips following the camera
 kind, cards added / moved / removed, G's Plugins tab, E's pinned plugins.
 
+## The filmstrip (E, G; fixes of 17 December 2026)
+
+Andy, testing triggering: deleting frames from the folder in Explorer broke
+the strip; it should not lag; it should show the camera the view shows, or
+pick one, or Multicam. Andy picked caching small pictures made from the
+saved files (not at save time), and asked that the cache delete itself.
+
+* `CaptureReviewer` watches its folder (`QFileSystemWatcher`): files added
+  or deleted outside Typhon are listed again `OUTSIDE_MS` after the folder
+  goes quiet, keeping the frame on screen or, if it went, its place
+  (`reload(near=...)`). Not while a run saves or the raw view is open.
+  This is in every layout, Classic included.
+* `_Filmstrip`: a worker thread reads the frames on screen first, then
+  those either side; small JPEGs go in `filmstrip_cache/` beside
+  `typhon_layout.json` (never beside the pictures), named by path, size
+  and time; cells redraw only when what they show changes; a gone frame
+  says "missing". The cache folder is deleted when another folder is
+  picked, when the strip goes (another layout) and when Typhon quits.
+* A drop-down (shown with two cameras or more): Follow view (the shown
+  camera, or one row per camera while the view is on Multicam), each
+  camera, Multicam (a row per camera, lined up by frame number; frames
+  from `frame_camera._PopSource`, the pop-out's source).
+
 ## Open
 
 * Not tried on Andy's PC or a real camera yet.

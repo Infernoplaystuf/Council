@@ -636,3 +636,106 @@ def test_layout_e_pinned_plugin_opens_in_the_inspector(many):
     layouts.choose("classic", save=False)
     pump(0.1)
     assert _panels_home(ui._plugin_strip)
+
+
+# ======================================================================
+# The filmstrip (Andy, 17 December 2026): frames deleted outside Typhon,
+# a cache of small pictures that deletes itself, and which camera it shows.
+# ======================================================================
+def _frames(folder, n, start=0):
+    from PIL import Image
+    folder.mkdir(parents=True, exist_ok=True)
+    for i in range(start, start + n):
+        Image.new("L", (64, 48), (i * 9) % 255).save(
+            folder / f"run_frame_{i:06d}.png")
+
+
+def test_frames_deleted_outside_typhon_are_dropped(ui, tmp_path):
+    _frames(tmp_path, 20)
+    layouts = ui._typhon_layouts
+    layouts.choose("film", save=False)
+    ui.ports.capture_folder.set(str(tmp_path))
+    ui._capture_review.reload()
+    pump(0.3)
+    ui.scr_frame.set(15, notify=True)
+    pump(0.3)
+    for i in range(10, 20):                  # Explorer deletes the end
+        (tmp_path / f"run_frame_{i:06d}.png").unlink()
+    reviewer = ui._capture_review
+    assert pump(5.0, until=lambda: len(reviewer.files) == 10)
+    assert ui.scr_frame.get() == 9           # the nearest left
+    film = layouts._film
+    pump(0.4)
+    shown = [c for c in film.cells if c.isVisible()]
+    assert len(shown) == 10
+    assert all(Path(c.shown[1]).exists() for c in shown)
+    (tmp_path / "run_frame_000003.png").unlink()
+    # Before the folder is listed again a gone frame says so.
+    film._stats_of = None
+    film.refresh()
+    assert any(c.text() == "missing" for c in film.cells if c.isVisible()) \
+        or pump(3.0, until=lambda: len(reviewer.files) == 9)
+
+
+def test_the_cache_is_typhons_own_and_deletes_itself(ui, tmp_path):
+    pics = tmp_path / "pics"
+    other = tmp_path / "other"
+    _frames(pics, 12)
+    _frames(other, 3)
+    layouts = ui._typhon_layouts
+    layouts.choose("rail", save=False)
+    film = layouts._film
+    cache = film.cache_dir / film.CACHE
+    assert pics not in cache.parents and cache.parent != pics
+    ui.ports.capture_folder.set(str(pics))
+    ui._capture_review.reload()
+    assert pump(6.0, until=lambda: cache.is_dir() and
+                len(list(cache.glob("*.jpg"))) >= 8)
+    assert sorted(p.name for p in pics.iterdir()) == \
+        [f"run_frame_{i:06d}.png" for i in range(12)]   # untouched
+    ui.ports.capture_folder.set(str(other))             # another folder
+    ui._capture_review.reload()
+    pump(0.4)
+    assert pump(4.0, until=lambda: not cache.exists() or
+                len(list(cache.glob("*.jpg"))) <= 3)
+    assert pump(6.0, until=lambda: cache.is_dir())
+    layouts.choose("classic", save=False)               # the strip goes
+    pump(0.1)
+    assert not cache.exists()
+
+
+def test_the_strip_picks_a_camera_or_multicam(ui, tmp_path):
+    a, b = tmp_path / "cam1", tmp_path / "cam2"
+    _frames(a, 6)
+    _frames(b, 9)
+
+    class Source:
+        def cameras(self):
+            return ["cam1", "cam2"]
+
+        def files(self, name):
+            from council_qt.widgets.capture_review import list_images
+            return list_images(str(a if name == "cam1" else b))
+
+    layouts = ui._typhon_layouts
+    layouts.frames_source = Source()
+    layouts.choose("film", save=False)
+    ui.ports.capture_folder.set(str(a))
+    ui._capture_review.reload()
+    pump(0.3)
+    film = layouts._film
+    film.refresh()
+    items = [film.which.itemText(i) for i in range(film.which.count())]
+    assert items == ["Follow view", "cam1", "cam2", "Multicam"]
+    assert sum(h.isVisible() for h in film.row_widgets) == 1
+    film.which.setCurrentText("cam2")
+    film._changed()
+    assert len([c for c in film.cells if c.isVisible()]) == 9
+    film.which.setCurrentText("Multicam")
+    film._changed()
+    assert [h.isVisible() for h in film.row_widgets[:2]] == [True, True]
+    assert [film.labels[0].text(), film.labels[1].text()] == ["cam1", "cam2"]
+    assert len([c for c in film.rows[1] if c.isVisible()]) == 9
+    film.rows[1][7].click()                  # a frame of the second camera
+    pump(0.1)
+    assert ui.scr_frame.get() == min(7, len(ui._capture_review.files) - 1)
