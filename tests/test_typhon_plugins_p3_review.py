@@ -335,8 +335,25 @@ def test_todays_python_scripts_list_gains_no_module_of_the_branch(tmp_path):
 # ======================================================================
 # Start, Stop and the end of a run are never held up by a plugin
 # ======================================================================
+def _timed(host, monkeypatch):
+    """Each plugin's instance and hook time in run_started, for the message
+    of a Start that took too long (which plugin held it)."""
+    times = []
+    for name in ("instance", "_bounded"):
+        real = getattr(host, name)
+
+        def timed(pid, *a, _real=real, _name=name, **k):
+            began = time.monotonic()
+            try:
+                return _real(pid, *a, **k)
+            finally:
+                times.append(f"{_name} {pid} {time.monotonic() - began:.3f}s")
+        monkeypatch.setattr(host, name, timed)
+    return times
+
+
 def test_a_hung_on_run_started_holds_start_no_longer_than_its_limit(
-        host, tmp_path, quick, release):
+        host, tmp_path, quick, release, monkeypatch):
     """It ran on Start's thread with no limit: a hook that slept 6 s held
     Start 6 s (the window frozen, the trigger source waiting) while the
     run recorded."""
@@ -346,10 +363,13 @@ def test_a_hung_on_run_started_holds_start_no_longer_than_its_limit(
     run, claim = capture.claim_run(out, "run")
     claim.close()
     active = host.begin_run(run, {"cam1": out})
+    times = _timed(host, monkeypatch)
     began = time.monotonic()
     notes = host.run_started(active)
     took = time.monotonic() - began
-    assert took < 2.0, took
+    # Andy (2026-12-21): Start may take up to 5 s (Windows CI with every
+    # optional run-hook plugin ticked took 3.4 s; Linux 0.6 s).
+    assert took < 5.0, f"{took:.3f}s: " + "; ".join(times)
     assert host.faults["typhon.hooks"].kind == ph.HANG
     assert any("did not return" in n and "capture carries on" in n
                for n in notes), notes

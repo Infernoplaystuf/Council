@@ -1,8 +1,9 @@
 # Adding a camera to Typhon: the plugin guide
 
 Typhon finds, opens and records cameras through **camera plugins**. Basler
-(USB3, GigE, CoaXPress), Prophesee EVK4 and the simulated cameras are
-plugins that ship with Typhon. You can add support for any other camera by
+(USB3, GigE, CoaXPress), Prophesee EVK4, Optris thermal cameras (optional:
+tick it in Plugins…) and the simulated cameras are plugins that ship with
+Typhon. You can add support for any other camera by
 writing a plugin for it: one folder holding a small `plugin.json` and some
 Python. You don't need to change any of Typhon's own code.
 
@@ -206,6 +207,41 @@ frames per layer started and stopped by pulses into a Basler CXP frame
 grabber. It reaches the grabber through the transport-layer node map of
 the camera Typhon holds open (`GetTLNodeMap()`), sets only the grabber's
 trigger input and puts it back at Disarm.
+
+### 4.2 Input lines without a trigger: the Optris plugin's PIF
+
+A camera whose frames run free can still have inputs worth watching. The
+built-in **Optris** plugin (`typhon_plugins/optris/`, guide
+`docs/typhon_optris.md`, 21 December 2026) shows how. Its PIF (process
+interface) digital inputs carry the RTC laser card's signal, so it returns
+a `hardware_trigger` facet from `facet()` **without confirming the
+`hardware_trigger` capability**:
+
+- `lines()`, `states(lines)`, `can_watch()` and `watch(lines, fire, edge)`
+  (the optional line methods of `api.HardwareTrigger`) read and watch the
+  inputs, named `PIF DI1`, `PIF DI2` …. The watcher has the same surface as
+  the Basler's: `lines`, `counts`, `method`, `note`, `error`, `running`,
+  `start()` and `stop()`.
+- `problem(setup)` returns `""` for a run Typhon fires and saves frames of
+  (Triggered: snapshot from Software or the Timer), and a reason for an
+  exact run. `arm()` raises `api.CameraError`, and `count_edges()` returns
+  `(None, why)`.
+
+Buffer and pick (a camera input line, or pulse codes from a line) and any
+other feature that asks a camera for `lines()` / `states()` / `watch()`
+then work with that camera unchanged. A plugin of yours can do the same.
+
+The Optris frames are temperatures, saved as 16-bit codes (`°C = code /
+10 - 100`, code 0 = no reading), because a frame is `uint8` or `uint16`.
+The live view draws them in colour through a display-only view stage
+(`builtin.add_view_stage`), keyed on the frame's own `meta`. The plugin
+also writes a per-frame run file, `<run>_optris_log.csv` (camera time,
+min/max/mean °C, PIF levels), through its run hooks. Being built in, it
+reaches numpy and Optris's SDK through `builtin.optris()`
+(`council_core/optris_camera.py`), because a built-in plugin's folder
+imports only `typhon_plugin_api` and the standard library. A plugin from
+someone else imports its SDK and numpy itself, as the webcam example
+imports OpenCV.
 
 **Threads and time limits.** `activate`, `deactivate` and `discover` run on
 the UI thread, so keep them quick (`discover` may take a second or two).
@@ -1034,7 +1070,8 @@ covers `typhon_plugin_api/`, `typhon_plugins/`,
 `council_core/plugin_host.py`, `plugin_loader.py`, `plugin_manifest.py`,
 `plugin_lists.py`, `cameras.py` (`Device`, `Frame`, `CameraInfo`),
 `camera_settings.py` (`Provider`, `Setting`), `camera_capabilities.py`,
-`live_display.py`'s view stages, the frame tap
+`live_display.py`'s view stages, the Optris plugin's
+`council_core/optris_camera.py`, the frame tap
 (`typhon_plugins/homography/tap.py`),
 `council_qt/widgets/plugin_panels.py`, the fake host, the check command and
 the post-processing kit (`typhon_plugin_api/postprocess*.py`, with its

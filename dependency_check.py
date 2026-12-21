@@ -308,6 +308,13 @@ OPTIONAL_FEATURES: List[FeatureSpec] = [
         impact="high",
     ),
     FeatureSpec(
+        name="Optris thermal cameras (optris-sdk)",
+        modules=["optris_sdk"],
+        install="pip install optris-sdk",
+        description="Typhon's Optris thermal camera plugin.",
+        impact="med",
+    ),
+    FeatureSpec(
         name="Serial links (pyserial)",
         modules=["serial"],
         install="pip install pyserial",

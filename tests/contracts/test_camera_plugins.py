@@ -106,6 +106,32 @@ def _fake_basler():
     return FakePylon(FakeBasler(user_set=True))
 
 
+class _OptrisSimulated:
+    """Optris's own SDK (optris_sdk, in requirements.txt) with its simulated
+    camera listed (`simulated_cameras`) and no real camera looked for: the
+    SDK's simulated PI 160 with a simulated standard PIF."""
+
+    simulated_cameras = 1
+
+    def __init__(self):
+        import optris_sdk
+        self._sdk = optris_sdk
+
+    def __getattr__(self, name):
+        return getattr(self._sdk, name)
+
+    def enumerate_devices(self, options=None):
+        return []
+
+
+def _optris_skip():
+    try:
+        import optris_sdk  # noqa: F401
+    except Exception as exc:                                # noqa: BLE001
+        return f"optris_sdk is not importable here ({exc})"
+    return ""
+
+
 def _emulator_skip():
     if not os.environ.get("PYLON_CAMEMU"):
         return "pylon's emulator runs where PYLON_CAMEMU is set (pylon env)"
@@ -131,6 +157,9 @@ CASES = [
          _not_started, ("metavision_hal",)),
     Case("basler-fake", "typhon.basler", "basler", _fake_basler, _first,
          _not_started, ("pypylon", "pypylon.pylon")),
+    Case("optris-sdk-simulated", "typhon.optris", "optris",
+         _OptrisSimulated, _first, _not_started, ("optris_sdk",),
+         skip=_optris_skip()),
     Case("basler-emulator", "typhon.basler", "basler", None, _emulated,
          _not_started, ("pypylon", "pypylon.pylon"), skip=_emulator_skip()),
 ]
@@ -171,6 +200,12 @@ def host(home):
     """The fake host of design 9.2: a rig with no window, a temporary plugin
     home, the built-in registry."""
     made = ph.PluginHost(camera_rig.Rig(Template))
+    # An optional built-in camera plugin (Optris, 21 December 2026) runs
+    # once ticked: ticked here, so its contract is held like the others'.
+    optional = [pid for pid in made.builtin_cameras()
+                if pid in ph.OPTIONAL_BUILTINS]
+    if optional:
+        made.set_base_plugins(list(made.base_set().plugins) + optional)
     yield made
     for slot in made.rig:
         if getattr(slot, "device", None) is not None:

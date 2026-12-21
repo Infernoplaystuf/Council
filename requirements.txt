@@ -200,6 +200,10 @@ pint>=0.23               # unit conversions in the engineering helpers
 # ---- Typhon plugins (cameras, triggers, analysis) ----
 opencv-python>=4.8       # homography, lens, event analysis, EVK4 layers
 pyserial>=3.5            # PLC / Buffer and pick serial links (import serial)
+# Optris thermal cameras (typhon_plugins/optris/): Optris's own SDK, pure
+# Python over ctypes, native library in the wheel (Windows, Linux).
+# Proprietary Optris EULA, free to use with an Optris camera.
+optris-sdk>=12.0
 pypylon>=3.0             # Basler cameras (also needs the pylon runtime)
 napari[all]>=0.5         # Layer defects paint window (runs in its own
                          # process with PyQt6, never inside Council's PySide6)

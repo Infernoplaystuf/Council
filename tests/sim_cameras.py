@@ -52,3 +52,25 @@ def without_camera_sdks(monkeypatch: Any) -> None:
     test (monkeypatch)."""
     for name in CAMERA_SDKS:
         monkeypatch.setitem(sys.modules, name, None)
+
+
+def builtin_ids() -> list:
+    """Every built-in plugin's id, but the OPTIONAL camera plugins (the
+    Optris cameras, 21 December 2026): the plugin lists these tests make
+    hold every built-in, and an optional camera plugin there would be
+    scanned too, adding its own "no cameras found" to scans that these
+    tests compare with today's. A project runs it only once ticked."""
+    from council_core import plugin_host as ph
+    from council_core import plugin_manifest as pm
+
+    out = []
+    for pid, folder in ph.BUILTIN_PLUGINS:
+        if pid in ph.OPTIONAL_BUILTINS:
+            try:
+                kind = pm.read(ph.BUILTIN_DIR / folder, builtin=True).kind
+            except pm.ManifestError:
+                kind = ""
+            if kind == "camera":
+                continue
+        out.append(pid)
+    return out
