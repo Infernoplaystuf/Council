@@ -40,6 +40,21 @@ change). A window's frames go to disk as they come (core.WindowJob), so
 it may be as long as the disk allows; it is saved in
 <run>_picked/window_0001/.
 
+PULSE CODES ON ONE WIRE (Andy, 21 December 2026)
+"Pulse codes from a line (capture / start / end)": an RTC (laser scanner)
+card sends its layer signals into one camera input line, and how long
+each pulse is says what it means: "capture now" (a pick of the frames at
+the pulse, saved as capture_NNNN), "start acquisition" (a window opens)
+and "end acquisition" (it closes). The lengths and tolerances are the
+user's. Typhon reads the line's level about every millisecond (LinePoller;
+a line with no level to read, a CoaXPress grabber's trigger, falls back to
+the camera's edge watch), times each pulse, and acts when it ends — from
+the time it STARTED: every frame waits in the buffer for the longest
+code's length (core.BufferGate.lag) before picks and windows see it, so
+the pulse's own length adds no delay to what is saved. "Learn" times the
+pulses the card sends and fills the lengths in. Every pulse is a row of
+<run>_picked/pulses.csv.
+
 WHAT A PICK SAVES (core.save_pick)
 <camera folder>/<run>_picked/pick_0001/: the frames (as captured), max.png
 (each pixel's brightest value), sum.tif (each pixel's values added: 32-bit
@@ -75,6 +90,108 @@ HARDWARE_TRIGGER = "hardware_trigger"
 #: (0.1 s apart) in a row puts the window right (an edge the camera's
 #: counter could not tell apart, or one missed).
 RESYNC_CHECKS = 3
+#: Pulse mode: how often the line's level is read (time.sleep, which is
+#: high resolution on Windows from Python 3.11).
+PULSE_POLL_S = 0.001
+#: "Learn": how long the line is timed.
+LEARN_S = 20.0
+#: Pulses the window shows.
+PULSE_LINES = 20
+
+
+class LinePoller:
+    """Reads one input line's level about every `poll_s` on a thread of its
+    own and calls `on_level(t, on)` at each change (`t`: the middle of the
+    last read that saw the old level and the first that saw the new one,
+    on perf_counter; `on`: the line at its active level). For a pulse
+    code's length, the level is read rather than an edge counted, so a
+    rising edge is never mistaken for a falling one."""
+
+    def __init__(self, hardware: Any, line: str, active_high: bool,
+                 on_level: Callable[[float, bool], Any],
+                 poll_s: float = PULSE_POLL_S,
+                 clock: Callable[[], float] = time.perf_counter) -> None:
+        self.hardware = hardware
+        self.line = str(line)
+        self.active_high = bool(active_high)
+        self.on_level = on_level
+        self.poll_s = max(0.0, float(poll_s))
+        self._clock = clock
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.on: Optional[bool] = None
+        self.reads = 0
+        self.failed_reads = 0
+        self.error = ""
+        self.started = 0.0
+        self.last_read_s = 0.0
+
+    def read(self) -> Optional[bool]:
+        """The line now, at its active level or not; None: cannot say."""
+        level = dict(self.hardware.states([self.line])).get(self.line)
+        if level is None:
+            return None
+        return bool(level) == self.active_high
+
+    def start(self) -> bool:
+        """False when the line has no level to read (nothing started)."""
+        try:
+            first = self.read()
+        except Exception as exc:                          # noqa: BLE001
+            self.error = f"{type(exc).__name__}: {exc}"
+            return False
+        if first is None:
+            return False
+        self.on = first
+        self.started = self._clock()
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="buffer-pick-pulses")
+        self._thread.start()
+        return True
+
+    def _run(self) -> None:
+        before = self._clock()
+        while not self._stop.is_set():
+            try:
+                now_on = self.read()
+            except Exception as exc:                      # noqa: BLE001
+                self.error = f"{type(exc).__name__}: {exc}"
+                self.failed_reads += 1
+                time.sleep(0.05)
+                before = self._clock()
+                continue
+            after = self._clock()
+            self.reads += 1
+            self.last_read_s = after - before
+            if now_on is None:
+                self.failed_reads += 1
+            elif now_on != self.on:
+                self.on = now_on
+                try:
+                    self.on_level((before + after) / 2.0, now_on)
+                except Exception as exc:                  # noqa: BLE001
+                    self.error = f"{type(exc).__name__}: {exc}"
+            before = after
+            if self.poll_s:
+                time.sleep(self.poll_s)
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive() \
+            and not self._stop.is_set()
+
+    @property
+    def note(self) -> str:
+        if not self.reads:
+            return ""
+        return (f"{self.line} read {self.reads} times, last read took "
+                f"{self.last_read_s * 1000:.1f} ms")
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(1.0)
 
 
 class Listener:
@@ -175,6 +292,21 @@ class BufferPickPlugin:
         self._disagree = 0
         self.edges = 0
         self._watched: Any = None
+        #: pulse mode: the line's poller (or, for a line with no level, the
+        #: camera's edge watch in self.watcher), the decoder, the pulses
+        #: so far and the last few in words
+        self.poller: Optional[LinePoller] = None
+        self.decoder: Optional[core.PulseDecoder] = None
+        self.pulses = 0
+        self.pulse_log: Deque[str] = deque(maxlen=PULSE_LINES)
+        #: "Learn": its poller, the lengths seen and what they made
+        self.learner: Optional[LinePoller] = None
+        self.learned: List[float] = []
+        self._learn_rise: Optional[float] = None
+        self._learn_until = 0.0
+        self.learn_groups: List[Dict[str, float]] = []
+        #: the clock frames and pulses are timed on (a test sets its own)
+        self.clock: Callable[[], float] = time.perf_counter
 
     # -- life ---------------------------------------------------------------
     def activate(self, ctx: api.PluginContext) -> None:
@@ -188,6 +320,7 @@ class BufferPickPlugin:
     def deactivate(self) -> None:
         gate_wraps.unregister(PLUGIN_ID)
         self.stop_listening()
+        self.stop_learning()
         self._end_run("the plugin was switched off")
         self._close_opened()
         self.ctx = None
@@ -303,7 +436,8 @@ class BufferPickPlugin:
             return books
         made = core.BufferGate(camera, books, run, folder,
                                core.PickSettings.from_values(
-                                   self.settings.values()), self.saver)
+                                   self.settings.values()), self.saver,
+                               clock=self.clock)
         with self._lock:
             if run != self.run:
                 self.run = run
@@ -313,10 +447,17 @@ class BufferPickPlugin:
         return made
 
     # -- picks ----------------------------------------------------------------
-    def pick(self, message: str) -> int:
-        """A pick on every camera of the run, now. Its number (0: no run is
-        buffering)."""
-        t = time.perf_counter()
+    def pick(self, message: str, t: Optional[float] = None,
+             capture: bool = False) -> int:
+        """A pick on every camera of the run at `t` (now). Its number (0:
+        no run is buffering). `capture`: a capture pulse's (the capture
+        before / after, saved as capture_NNNN)."""
+        t = self.clock() if t is None else float(t)
+        s = self.settings
+        extra: Dict[str, Any] = {}
+        if capture:
+            extra = {"before": s.capture_before, "after": s.capture_after,
+                     "kind": "capture"}
         with self._lock:
             gates = [g for g in self.gates.values() if not g.closed]
             if not gates:
@@ -324,13 +465,13 @@ class BufferPickPlugin:
             self.picks += 1
             number = self.picks
         for gate in gates:
-            gate.pick(number, message, t)
+            gate.pick(number, message, t, **extra)
         return number
 
-    def open_window(self, message: str) -> int:
-        """A window opened on every camera of the run, now. Its number (0:
-        no run is buffering, or one is open already)."""
-        t = time.perf_counter()
+    def open_window(self, message: str, t: Optional[float] = None) -> int:
+        """A window opened on every camera of the run at `t` (now). Its
+        number (0: no run is buffering, or one is open already)."""
+        t = self.clock() if t is None else float(t)
         with self._lock:
             gates = [g for g in self.gates.values() if not g.closed]
             if not gates or self.window:
@@ -342,9 +483,10 @@ class BufferPickPlugin:
             gate.open_window(number, message, t)
         return number
 
-    def close_window(self, message: str) -> int:
-        """The open window stopped, now. Its number (0: none was open)."""
-        t = time.perf_counter()
+    def close_window(self, message: str, t: Optional[float] = None) -> int:
+        """The open window stopped at `t` (now). Its number (0: none was
+        open)."""
+        t = self.clock() if t is None else float(t)
         with self._lock:
             number, self.window = self.window, 0
             gates = [g for g in self.gates.values() if not g.closed]
@@ -370,8 +512,9 @@ class BufferPickPlugin:
         return self._said(did)
 
     def pick_now(self) -> str:
-        """The window's Pick now: as if a message came."""
-        number = self.pick("(Pick now)")
+        """The window's Pick now: as if a message came (pulse mode: as if
+        a capture pulse came)."""
+        number = self.pick("(Pick now)", capture=self.settings.pulses)
         if not number:
             return self._said("no run is buffering: start a triggered run "
                               "with Buffer and pick on")
@@ -537,9 +680,9 @@ class BufferPickPlugin:
     def _resync(self) -> None:
         """Where the line has a level to read: a window left open with the
         line off (or shut with it on) for RESYNC_CHECKS checks is put
-        right."""
+        right. (Not for pulse codes: there the line is not the window.)"""
         watcher, hardware = self.watcher, self._watched
-        if watcher is None or hardware is None:
+        if watcher is None or hardware is None or self.settings.pulses:
             return
         line = self.settings.line
         try:
@@ -567,7 +710,182 @@ class BufferPickPlugin:
             self._line_turned(on, f"{line} {'high' if level else 'low'} "
                               f"(read)")
 
+    # -- pulse codes on a line (21 December 2026) ---------------------------------
+    def _start_pulses(self) -> str:
+        """The line timed for the run: read about every millisecond where
+        it has a level, else through the camera's edge watch. What the
+        user should know, or ""."""
+        hardware, self._hardware = self._hardware, None
+        if hardware is None:
+            return "the line could not be watched"
+        s = self.settings
+        high = s.line_active == core.LINE_HIGH
+        with self._lock:
+            self.pulses = 0
+        self.pulse_log.clear()
+        poller = LinePoller(hardware, s.line, high, self._pulse_level,
+                            clock=self.clock)
+        self.decoder = core.PulseDecoder(s, False, self.clock())
+        if poller.start():
+            self.decoder = core.PulseDecoder(s, bool(poller.on),
+                                             poller.started)
+            self.poller = poller
+            return ""
+        # No level to read (a grabber's trigger): count edges, and take
+        # them as on, off, on ... from off.
+        self._level = False
+        self.edges = 0
+        try:
+            self.watcher = hardware.watch([s.line], self._pulse_edge,
+                                          "AnyEdge")
+        except Exception as exc:                          # noqa: BLE001
+            return f"could not watch {self.line_camera} {s.line}: {exc}"
+        note = str(getattr(self.watcher, "note", "") or "")
+        return ("the line has no level to read, so its edges are counted "
+                "and taken as on, off, on ... from off" +
+                (f"; {note}" if note else ""))
+
+    def _pulse_edge(self, line: str) -> None:
+        """One edge from the camera's edge watch (pulse mode fallback)."""
+        t = self.clock()
+        with self._lock:
+            self._level = not self._level
+            self.edges += 1
+            on = bool(self._level)
+        self._pulse_level(t, on)
+
+    def _pulse_level(self, t: float, on: bool) -> None:
+        """The line turned on or off at `t`: a pulse that ends is acted on
+        from its start."""
+        decoder = self.decoder
+        if decoder is None:
+            return
+        pulse = decoder.feed(t, on)
+        if pulse is not None:
+            self._pulse(pulse)
+
+    def _pulse(self, pulse: core.Pulse) -> str:
+        """`pulse` acted on (a capture pick, a window opened or closed),
+        logged, and written to pulses.csv. What it did."""
+        did = ""
+        if not pulse.ignored:
+            words = pulse.words()
+            if pulse.code == core.CODE_CAPTURE:
+                number = self.pick(words, pulse.t_start, capture=True)
+                did = f"capture {number}" if number else ""
+            elif pulse.code == core.CODE_START:
+                number = self.open_window(words, pulse.t_start)
+                did = (f"window {number} started" if number else
+                       "ignored: a window is open already")
+            elif pulse.code == core.CODE_END:
+                number = self.close_window(words, pulse.t_start)
+                did = (f"window {number} stopped" if number else
+                       "ignored: no window is open")
+        with self._lock:
+            self.pulses += 1
+            number = self.pulses
+            folders = [g.picked_folder() for g in self.gates.values()]
+        folders = [f for f in dict.fromkeys(folders) if f is not None]
+        wall = time.time() - (self.clock() - pulse.t_start)
+        line = f"{self.line_camera} {self.settings.line}".strip()
+        row = core.pulse_row(number, pulse, wall, did, line)
+        for folder in folders:
+            self.saver.put_call(
+                lambda f=folder: core.append_pulse_row(f, row))
+        text = f"pulse {number}: {pulse.words()}" + (
+            f" -> {did}" if did else "")
+        self.pulse_log.append(text)
+        self.log.append(f"{time.strftime('%H:%M:%S')}  {text}")
+        return did
+
+    # -- "Learn": time what the card sends ------------------------------------------
+    def learn(self, seconds: float = LEARN_S) -> str:
+        """Time the pulses on the line for `seconds` (no run needed): the
+        lengths seen are grouped, and three groups can be used as the
+        codes (apply_learned). What happened, in words."""
+        if self.active:
+            return self._said("a run is on: learn between runs")
+        self.stop_learning()
+        s = self.settings
+        name = s.line_camera or next(iter(self.frame_cameras()), "")
+        hardware = self._facet(name) if name else None
+        if hardware is None or not callable(getattr(hardware, "states",
+                                                    None)):
+            return self._said(f"no camera whose line can be read "
+                              f"({name or 'none connected'})")
+        self.learned = []
+        self.learn_groups = []
+        self._learn_rise = None
+        poller = LinePoller(hardware, s.line, s.line_active == core.LINE_HIGH,
+                            self._learn_level)
+        if not poller.start():
+            return self._said(f"{name} {s.line} has no level to read: "
+                              f"Learn needs a camera input line")
+        self._learn_until = time.monotonic() + max(1.0, float(seconds))
+        self.learner = poller
+        threading.Thread(target=self._learn_wait, daemon=True,
+                         name="buffer-pick-learn").start()
+        return self._said(f"timing pulses on {name} {s.line} for "
+                          f"{_secs(seconds)}: send each kind of pulse a few "
+                          f"times")
+
+    def _learn_level(self, t: float, on: bool) -> None:
+        if on:
+            self._learn_rise = t
+        elif self._learn_rise is not None:
+            self.learned.append(t - self._learn_rise)
+            self._learn_rise = None
+
+    def _learn_wait(self) -> None:
+        while self.learner is not None and \
+                time.monotonic() < self._learn_until:
+            time.sleep(0.05)
+        if self.learner is not None:
+            self.finish_learning()
+
+    def finish_learning(self) -> str:
+        """Learning stopped: the groups found, in words."""
+        poller, self.learner = self.learner, None
+        if poller is not None:
+            poller.stop()
+        self.learn_groups = core.learn_groups(self.learned)
+        return self._said(self.learned_words())
+
+    def stop_learning(self) -> None:
+        poller, self.learner = self.learner, None
+        if poller is not None:
+            poller.stop()
+
+    @property
+    def learning(self) -> bool:
+        return self.learner is not None
+
+    def learned_words(self) -> str:
+        groups = self.learn_groups
+        if not self.learned:
+            return "no pulses seen: check the wiring, the line and On level"
+        found = "; ".join(f"{g['ms']:g} ms (x{g['count']}, "
+                          f"{g['shortest']:g}-{g['longest']:g})"
+                          for g in groups)
+        if len(groups) == 3:
+            return (f"3 kinds of pulse: {found}. Use them: the shortest is "
+                    f"capture, then start, then end")
+        return (f"{len(groups)} kind(s) of pulse: {found}. Three are needed "
+                f"to fill the codes in; set them by hand, or learn again")
+
+    def apply_learned(self) -> str:
+        """The three learned groups as the codes' lengths and tolerances."""
+        values = core.learned_settings(self.learn_groups)
+        if not values:
+            return self._said("learn three kinds of pulse first")
+        why = self.update_settings(values)
+        if why:
+            return self._said(why)
+        problem = self.settings.codes_problem()
+        return self._said(problem or "the learned lengths are set")
+
     def on_run_started(self, run: api.RunInfo) -> None:
+        self.stop_learning()
         port, self._opened = self._opened, None
         hardware = self._hardware
         if (port is None and hardware is None) or not self.settings.enabled:
@@ -595,7 +913,8 @@ class BufferPickPlugin:
                             f"{self.settings.line}; "
                             f"{self.settings.words()})")
             self._watched = hardware
-            note = self._start_line()
+            note = (self._start_pulses() if self.settings.pulses
+                    else self._start_line())
             if note:
                 self.log.append(f"({note})")
                 self._said(f"Buffer and pick: {note}")
@@ -645,13 +964,16 @@ class BufferPickPlugin:
         listener = self.listener
         open_at_end = self.window
         watcher = self.watcher
+        poller = self.poller
+        decoder = self.decoder
         cut = self._end_run("the run ended")
         out: Dict[str, Any] = {
             "settings": self.settings.values(),
             "picks": self.picks,
             "windows": self.windows,
             "line_edges": self.edges if watcher is not None else 0,
-            "line_error": str(getattr(watcher, "error", "") or ""),
+            "line_error": str(getattr(watcher, "error", "") or
+                              getattr(poller, "error", "") or ""),
             "messages": listener.messages if listener is not None else 0,
             "serial_error": listener.error if listener is not None else "",
             "cut_short": cut,
@@ -663,6 +985,15 @@ class BufferPickPlugin:
         }
         what = (f"{self.windows} window(s)" if self.settings.window
                 else f"{self.picks} pick(s)")
+        if self.settings.pulses and decoder is not None:
+            out["pulses"] = {"seen": self.pulses,
+                             "ignored": decoder.ignored,
+                             **{c: n for c, n in decoder.counts.items()}}
+            what = (f"{self.pulses} pulse(s): "
+                    f"{decoder.counts[core.CODE_CAPTURE]} capture, "
+                    f"{decoder.counts[core.CODE_START]} start, "
+                    f"{decoder.counts[core.CODE_END]} end, "
+                    f"{decoder.ignored} ignored")
         words = (f"Buffer and pick: {what} in {run.run}"
                  + (f", window {open_at_end} had no stop: closed by the "
                     f"end of the run" if open_at_end else "")
@@ -690,6 +1021,9 @@ class BufferPickPlugin:
                 watcher.stop()
             except Exception:                             # noqa: BLE001
                 pass
+        poller, self.poller = self.poller, None
+        if poller is not None:
+            poller.stop()
         with self._lock:
             self.window = 0
         with self._lock:
@@ -715,7 +1049,11 @@ class BufferPickPlugin:
                 "run": self.run, "picks": self.picks,
                 "windows": self.windows, "window_open": self.window,
                 "line": (f"{self.line_camera} {self.settings.line}"
-                         if self.watcher is not None else ""),
+                         if self.watcher is not None
+                         or self.poller is not None else ""),
+                "pulses": self.pulses,
+                "pulse_log": list(self.pulse_log),
+                "learning": self.learning,
                 "buffers": buffers,
                 "waiting": sum(g.waiting for g in gates.values()),
                 "saved": self.saver.saved, "pending": self.saver.pending,
@@ -735,3 +1073,7 @@ class BufferPickPlugin:
     def panel(self, parent: Any = None) -> Any:
         from .panel import BufferPickPanel
         return BufferPickPanel(self, parent)
+
+
+def _secs(seconds: float) -> str:
+    return f"{float(seconds):g} s"
