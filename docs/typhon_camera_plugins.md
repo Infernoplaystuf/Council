@@ -609,6 +609,15 @@ The same folder, manifest, review and approval apply to:
   Typhon's settings list does not describe (ExposureMode, for one). That
   is why the PLC's "expose while on" mode asks for it to be set in the
   pylon Viewer.
+  The built-in NIR trigger helper (`typhon_plugins/nir_link/`, guide
+  `docs/typhon_nir_link.md`, 17 December 2026) shows a wrapper that
+  READS another camera's books without wrapping them: its `wrap` returns
+  a source camera's books unchanged and keeps them, and a thread of its
+  own reads their `counts["triggers"]` every millisecond (`core.Watch`),
+  so every trigger of that camera, whatever fired it, is seen with no
+  work on the grab thread. Only the NIR camera's gate is wrapped, with
+  Buffer and pick's `BufferGate` subclassed (`csv_name`,
+  `picked_folder()`) to keep its windows in `<run>_nir/`.
   The built-in Basler homography (`typhon_plugins/homography/`, guide
   `docs/typhon_homography.md`) shows a picture other than the one
   saved: Typhon's **display-only view stage**
