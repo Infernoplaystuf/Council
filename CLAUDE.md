@@ -328,7 +328,10 @@ same list.
   from a start to a stop, from two serial messages or a camera input line
   going on then off, streamed to disk; or pulse codes on one line, told
   apart by length: capture now, start and end acquisition, acting from the
-  pulse's start through the buffer's lag, Learn, pulses.csv; the serial port
+  pulse's start through the buffer's lag, Learn, pulses.csv; or arm codes
+  (21 December 2026): a pulse arms a capture or a recording and the next
+  pulse's edges do it on chosen cameras, an Optris recording saved as
+  video.mp4 plus its summed picture; the serial port
   set per machine, the baud rate an editable drop-down; Triggering's gate
   wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
   every frame): `docs/typhon_buffer_pick.md`.

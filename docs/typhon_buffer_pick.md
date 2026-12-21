@@ -212,6 +212,79 @@ number series. Every pulse is also a row of `<run>_picked/pulses.csv`:
 and the end record has `pulses`: seen, ignored, and how many of each
 code.
 
+## Arm codes on one wire (capture / record on the next pulse)
+
+Added 21 December 2026 for the RTC card's one wire, after Andy found that
+the Optris's PIF cannot time short pulses (see `docs/typhon_optris.md`).
+The wire is Y-split into a **Basler's input line**. A pulse whose length
+is an **arm code** does nothing yet; the **next** pulse does it:
+
+| Arm code | Default length | Default tolerance | The next pulse |
+|---|---|---|---|
+| **Arm capture** | 20 ms | ±30% (14-26 ms) | Its **rising edge** is a capture on the **Capture on** cameras (`capture_NNNN/`) |
+| **Arm record** | 60 ms | ±20% (48-72 ms) | Its **rising edge** starts a recording on the **Record on** cameras and its **falling edge** ends it (`window_NNNN/`) |
+
+Andy's card first sent 2 ms and 4 ms. Those are too short and too close to
+time from Python (each edge is known to about ±2-4 ms), so the card's
+codes must be made longer: about 20 and 60 ms, or any two lengths that
+meet the rules of Pulse codes above (at least 5 ms each, 3 ms apart, the
+ranges not overlapping). The pulse that acts can be any length: a capture
+pulse can be 1 ms, a recording pulse as long as the layer.
+
+Set **Save** to **Arm codes from a line (capture / record on the next
+pulse)**, then:
+
+- **Camera with the line** and **Input line**: the Basler the wire goes
+  into (it need not be buffered). **The line is on when it is**: High or
+  Low.
+- **Arm capture** and **Arm record**: lengths (ms) and tolerances (±%).
+  **Learn (20 s)** works as for pulse codes. Send only the two arm codes
+  while it listens, and with exactly two groups **Use learned lengths**
+  sets them (the shorter arms a capture).
+- **An arm waits at most** (default 10 s): an arm with no pulse after it
+  is dropped and logged, and the next pulse is timed as a code again.
+- **Capture on** and **Record on**: camera slots, comma separated (`cam1`,
+  `cam2,cam3`); empty means every buffered camera. Start refuses a name
+  that is not a buffered camera of the run. For Andy's rig: Capture on =
+  the camera to photograph, Record on = the Optris and the NIR camera.
+- **Capture keeps before / from the pulse on**: as for pulse codes; 0 and
+  1 frame saves the first frame after the rising edge.
+- **Put each Optris recording's summed picture beside its frames** (on by
+  default): see below.
+- Tick the cameras to buffer and set them to Triggered: snapshot from
+  Software, as for every mode.
+
+**Capture now**, **Start now** and **Stop now** act by hand (on the
+Capture on / Record on cameras).
+
+What each recording saves, per camera, in `<run>_picked/window_NNNN/`:
+
+- **A NIR (or any) camera**: its frames if ticked, `max.png`, `sum.tif`
+  and `sum_preview.png`, as Start to stop.
+- **An Optris** (frames whose meta carries the thermal view): also
+  `video.mp4`, every frame in colour as the live view shows it (the
+  frame's own palette and scale; the frame rate measured from the first
+  frames), and `picture.png`, **the sum of the recording** in colour (the
+  sum divided by the frames is the mean temperature, scaled from the
+  coolest to the hottest pixel; a pixel never read is black). `sum.tif`
+  holds the raw summed codes and `max.png` the hottest code each pixel
+  reached (`°C = code / 10 - 100`). The same picture is copied beside the
+  Optris's own frames as `<run>_recording_NNNN.png`, so the slider, the
+  filmstrip and Multicam show one picture per recording. Untick the box
+  to leave it out. `picks.csv` names the files in `video_file` and
+  `picture_file`.
+
+`pulses.csv` has a row for each arm (taken as Arm capture / Arm record),
+each capture (at its rising edge), each recording's end (with the
+recording's length) and each pulse ignored. The end record has
+`arm_codes`: pulses, ignored, arms dropped, captures, recordings and how
+many of each arm.
+
+Timing is the same as for pulse codes: the line is read about every
+millisecond, frames wait in the buffer for the longer arm code plus 50 ms
+(122 ms with the defaults), and a capture or a recording acts from the
+edge's time, not from when it was read.
+
 ## What a pick saves
 
 | Box | Meaning |
@@ -320,8 +393,8 @@ at 9600 baud.
 ## Not done yet
 
 - Not yet tried with a real serial device or a real camera, nor a real
-  start/stop line, nor a real RTC card's pulse codes (the ±2 to 4 ms
-  timing is an estimate).
+  start/stop line, nor a real RTC card's pulse or arm codes (the ±2 to 4
+  ms timing is an estimate), nor a real Optris recording's video.
 - The PC's own clock is used, not the camera's frame timestamps.
 - Downsample is not applied to the picked frames. They are saved as the
   camera sent them.

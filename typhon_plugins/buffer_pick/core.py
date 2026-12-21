@@ -64,7 +64,13 @@ MODE_WINDOW = "Everything from a start to a stop"
 #: is: "capture now" (a pick of the frames at the pulse), "start
 #: acquisition" (a window opens) and "end acquisition" (it closes).
 MODE_PULSES = "Pulse codes from a line (capture / start / end)"
-MODES: Tuple[str, ...] = (MODE_AROUND, MODE_WINDOW, MODE_PULSES)
+#: Arm codes on one wire (Andy, 21 December 2026): a short pulse arms a
+#: capture, a longer one arms a recording, and the NEXT pulse on the line
+#: does it: its rising edge is the capture (on the capture cameras), or
+#: the recording's start and its falling edge the recording's end (on the
+#: record cameras: an Optris video, a NIR camera's sum and max).
+MODE_ARM = "Arm codes from a line (capture / record on the next pulse)"
+MODES: Tuple[str, ...] = (MODE_AROUND, MODE_WINDOW, MODE_PULSES, MODE_ARM)
 #: What a pulse code does.
 CODE_CAPTURE = "capture"
 CODE_START = "start"
@@ -73,6 +79,18 @@ CODES: Tuple[str, ...] = (CODE_CAPTURE, CODE_START, CODE_END)
 CODE_WORDS: Dict[str, str] = {CODE_CAPTURE: "Capture now",
                               CODE_START: "Start acquisition",
                               CODE_END: "End acquisition"}
+#: What an arm code arms (MODE_ARM), and what the next pulse then does.
+ARM_CAPTURE = "arm_capture"
+ARM_RECORD = "arm_record"
+ARM_CODES: Tuple[str, ...] = (ARM_CAPTURE, ARM_RECORD)
+ARM_WORDS: Dict[str, str] = {ARM_CAPTURE: "Arm capture",
+                             ARM_RECORD: "Arm record"}
+#: The events an ArmDecoder gives back.
+EV_ARMED = "armed"
+EV_CAPTURE = "capture"
+EV_RECORD_START = "record_start"
+EV_RECORD_END = "record_end"
+EV_IGNORED = "ignored"
 #: The shortest pulse length (ms) a code may have, and the shortest a
 #: code's range may reach down to: the line is read every millisecond or
 #: two over the camera's cable, so shorter pulses cannot be timed.
@@ -209,6 +227,21 @@ class PickSettings:
     min_gap_ms: float = 10.0
     capture_before: float = 0.0
     capture_after: float = 1.0
+    #: Arm codes (MODE_ARM): the two arming lengths (ms) and tolerances
+    #: (%); how long an arm waits for its pulse (s; then it is dropped);
+    #: the cameras the capture is taken on and the cameras that record
+    #: (slot names, comma separated; "" = every buffered camera).
+    arm_capture_ms: float = 20.0
+    arm_capture_tol: float = 30.0
+    arm_record_ms: float = 60.0
+    arm_record_tol: float = 20.0
+    arm_timeout_s: float = 10.0
+    capture_cameras: str = ""
+    record_cameras: str = ""
+    #: An Optris recording's summed picture also put beside the camera's
+    #: own frames (<run>_recording_NNNN.png), so the slider, filmstrip
+    #: and Multicam show one picture per recording.
+    recording_picture: bool = True
 
     def chosen(self) -> Tuple[str, ...]:
         """The cameras ticked, or () for every one."""
@@ -259,9 +292,12 @@ class PickSettings:
         if made.line_active not in LINE_ACTIVE:
             made.line_active = LINE_HIGH
         for name in ("capture_ms", "start_ms", "end_ms", "min_gap_ms",
-                     "capture_before", "capture_after"):
+                     "capture_before", "capture_after", "arm_capture_ms",
+                     "arm_record_ms"):
             setattr(made, name, max(0.0, getattr(made, name)))
-        for name in ("capture_tol", "start_tol", "end_tol"):
+        made.arm_timeout_s = max(0.1, made.arm_timeout_s)
+        for name in ("capture_tol", "start_tol", "end_tol",
+                     "arm_capture_tol", "arm_record_tol"):
             setattr(made, name, min(95.0, max(0.0, getattr(made, name))))
         made.pad_before = max(0.0, made.pad_before)
         made.pad_after = max(0.0, made.pad_after)
@@ -294,10 +330,52 @@ class PickSettings:
         return self.mode == MODE_PULSES
 
     @property
+    def arm(self) -> bool:
+        """Arm codes on a camera's input line."""
+        return self.mode == MODE_ARM
+
+    @property
+    def timed(self) -> bool:
+        """The line's pulses are timed (pulse codes or arm codes)."""
+        return self.pulses or self.arm
+
+    @property
     def from_line(self) -> bool:
         """A camera's input line drives the run (a window opened and
-        closed by it, or pulse codes)."""
-        return self.pulses or (self.window and self.window_from == FROM_LINE)
+        closed by it, pulse codes or arm codes)."""
+        return self.timed or (self.window and self.window_from == FROM_LINE)
+
+    @staticmethod
+    def _names(text: str) -> Tuple[str, ...]:
+        return tuple(n.strip() for n in str(text or "").split(",")
+                     if n.strip())
+
+    def capture_on(self) -> Tuple[str, ...]:
+        """Arm mode: the cameras a capture is taken on (() for every
+        buffered camera)."""
+        return self._names(self.capture_cameras)
+
+    def record_on(self) -> Tuple[str, ...]:
+        """Arm mode: the cameras that record (() for every buffered
+        camera)."""
+        return self._names(self.record_cameras)
+
+    def arm_ranges(self) -> List[Tuple[str, float, float]]:
+        """(arm code, shortest, longest) in seconds, shortest first."""
+        out = []
+        for code in ARM_CODES:
+            ms = float(getattr(self, f"{code}_ms"))
+            tol = float(getattr(self, f"{code}_tol")) / 100.0
+            out.append((code, ms * (1 - tol) / 1000.0,
+                        ms * (1 + tol) / 1000.0))
+        return sorted(out, key=lambda r: r[1])
+
+    def classify_arm(self, width_s: float) -> str:
+        """The arm code whose range holds a pulse `width_s` long, or ""."""
+        for code, lo, hi in self.arm_ranges():
+            if lo - EPS <= width_s <= hi + EPS:
+                return code
+        return ""
 
     def code_ranges(self) -> List[Tuple[str, float, float]]:
         """(code, shortest, longest) in seconds, shortest code first."""
@@ -321,6 +399,12 @@ class PickSettings:
         see it — the longest code's longest length plus a margin, so a
         pulse is known before the frames after its start are handed on.
         0 in the other modes."""
+        if self.arm:
+            # The pulse that acts is known at its edges; the lag covers
+            # reading the line late (and is the arm codes' longest, as in
+            # pulse mode, so the two behave alike).
+            return max(hi for _, _, hi in self.arm_ranges()) + \
+                DECIDE_MARGIN_S
         if not self.pulses:
             return 0.0
         return max(hi for _, _, hi in self.code_ranges()) + DECIDE_MARGIN_S
@@ -352,6 +436,31 @@ class PickSettings:
                         f"further apart or the tolerances smaller")
         return ""
 
+    def arm_problem(self) -> str:
+        """Why the two arm codes cannot be told apart, or ""."""
+        for code in ARM_CODES:
+            ms = float(getattr(self, f"{code}_ms"))
+            if ms < MIN_CODE_MS:
+                return (f"{ARM_WORDS[code]} is {_num(ms)} ms: a code must "
+                        f"be at least {_num(MIN_CODE_MS)} ms long (the "
+                        f"line is read every millisecond or two)")
+        (a, alo, ahi), (b, blo, bhi) = self.arm_ranges()
+        if alo * 1000.0 < MIN_RANGE_MS - EPS:
+            return (f"{ARM_WORDS[a]}'s tolerance reaches down to "
+                    f"{alo * 1000:.1f} ms: keep it above "
+                    f"{_num(MIN_RANGE_MS)} ms (a smaller tolerance)")
+        a_ms = float(getattr(self, f"{a}_ms"))
+        b_ms = float(getattr(self, f"{b}_ms"))
+        if abs(b_ms - a_ms) < MIN_CODE_APART_MS - EPS:
+            return (f"{ARM_WORDS[a]} and {ARM_WORDS[b]} are less than "
+                    f"{_num(MIN_CODE_APART_MS)} ms apart")
+        if blo <= ahi + EPS:
+            return (f"{ARM_WORDS[a]} ({alo * 1000:.1f}-{ahi * 1000:.1f} ms) "
+                    f"and {ARM_WORDS[b]} ({blo * 1000:.1f}-"
+                    f"{bhi * 1000:.1f} ms) overlap: make the lengths "
+                    f"further apart or the tolerances smaller")
+        return ""
+
     @property
     def uses_serial(self) -> bool:
         """Whether runs open the serial port."""
@@ -369,6 +478,16 @@ class PickSettings:
                     return str(exc)
         if not (self.save_frames or self.save_max or self.save_sum):
             return "nothing to save: tick frames, max or sum"
+        if self.arm:
+            if not str(self.line).strip():
+                return "no input line chosen (Line1, Line2 ...)"
+            why = self.arm_problem()
+            if why:
+                return why
+            if self.capture_before <= 0 and self.capture_after <= 0:
+                return ("a capture keeps 0 frames before and 0 after: "
+                        "it would save nothing")
+            return ""
         if self.pulses:
             if not str(self.line).strip():
                 return "no input line chosen (Line1, Line2 ...)"
@@ -399,7 +518,7 @@ class PickSettings:
     def keep_before(self) -> float:
         """How much the buffer holds back: a pick's "before", or a
         window's frames before its start."""
-        if self.pulses:
+        if self.timed:
             return max(self.pad_before, self.capture_before)
         return self.pad_before if self.window else self.before
 
@@ -415,6 +534,19 @@ class PickSettings:
         saves = [w for on, w in ((self.save_frames, "frames"),
                                  (self.save_max, "max"),
                                  (self.save_sum, "sum")) if on]
+        if self.arm:
+            cam = self.line_camera or "the first buffered camera"
+            codes = ", ".join(
+                f"{ARM_WORDS[c].lower()} {_num(getattr(self, c + '_ms'))} "
+                f"ms ±{_num(getattr(self, c + '_tol'))}%" for c in ARM_CODES)
+            cap = ", ".join(self.capture_on()) or "every buffered camera"
+            rec = ", ".join(self.record_on()) or "every buffered camera"
+            return (f"arm codes on {cam}'s {self.line} ({codes}); the next "
+                    f"pulse captures on {cap} or records on {rec} "
+                    f"(rising to falling edge); capture keeps "
+                    f"{_num(self.capture_before)} {unit} before, "
+                    f"{_num(self.capture_after)} {unit} after; saves "
+                    f"{', '.join(saves)}")
         if self.pulses:
             cam = self.line_camera or "the first buffered camera"
             codes = ", ".join(
@@ -555,6 +687,153 @@ class PulseDecoder:
     def rising_at(self) -> Optional[float]:
         """When the pulse now on started (None: the line is off)."""
         return self._rise
+
+
+@dataclass
+class ArmEvent:
+    """What the line did in arm mode: an arm code seen (EV_ARMED, `code`
+    the arm), the armed pulse's rising edge (EV_CAPTURE or
+    EV_RECORD_START) or falling edge (EV_RECORD_END), or a pulse that did
+    nothing (EV_IGNORED, `why`). `t` is when (the edge; an arm pulse's
+    start), `width_s` the pulse's length where it has ended."""
+    kind: str
+    t: float
+    code: str = ""
+    width_s: Optional[float] = None
+    why: str = ""
+
+    def words(self) -> str:
+        ms = (f"{self.width_s * 1000:.1f} ms pulse"
+              if self.width_s is not None else "pulse")
+        if self.kind == EV_ARMED:
+            return f"{ms}: {ARM_WORDS.get(self.code, self.code)}"
+        if self.kind == EV_CAPTURE:
+            return "armed pulse rose: capture"
+        if self.kind == EV_RECORD_START:
+            return "armed pulse rose: recording started"
+        if self.kind == EV_RECORD_END:
+            return f"armed {ms} fell: recording ended"
+        return f"{ms}: ignored ({self.why})"
+
+
+class ArmDecoder:
+    """A line's levels into arm-mode events. `feed(t, on)` with each level
+    read and its time gives back a list of events (most often none or
+    one). A pulse whose length is an arm code arms; the NEXT pulse is then
+    not timed but done: its rising edge is the capture (Arm capture) or
+    the recording's start (Arm record), and a recording ends at that
+    pulse's falling edge. An arm left waiting longer than
+    `arm_timeout_s` is dropped (the pulse that comes after it is timed as
+    a code again). A pulse already on when watching began is ignored."""
+
+    def __init__(self, settings: PickSettings, on_at_start: bool = False,
+                 t0: float = 0.0) -> None:
+        self.settings = settings
+        self.on = bool(on_at_start)
+        self._rise: Optional[float] = None
+        self._was_on_at_start = bool(on_at_start)
+        self.started = t0
+        #: the arm waiting for its pulse ("" none) and when it was set
+        self.armed = ""
+        self.armed_at = 0.0
+        #: the armed pulse now on ("" none)
+        self.acting = ""
+        self.counts: Dict[str, int] = {c: 0 for c in ARM_CODES}
+        self.captures = 0
+        self.recordings = 0
+        self.ignored = 0
+        self.expired = 0
+        #: feed() comes from the line's thread, expire() from a ticker
+        self._lock = threading.RLock()
+
+    def expire(self, now: float) -> Optional[ArmEvent]:
+        """An arm that waited past its time dropped (an event saying so),
+        else None."""
+        with self._lock:
+            return self._expire(now)
+
+    def _expire(self, now: float) -> Optional[ArmEvent]:
+        if self.armed and not self.acting and \
+                now - self.armed_at > self.settings.arm_timeout_s + EPS:
+            code, self.armed = self.armed, ""
+            self.expired += 1
+            self.ignored += 1
+            return ArmEvent(EV_IGNORED, now, code, None,
+                            f"{ARM_WORDS[code].lower()} waited more than "
+                            f"{_num(self.settings.arm_timeout_s)} s for its "
+                            f"pulse and was dropped")
+        return None
+
+    def feed(self, t: float, on: bool) -> List[ArmEvent]:
+        with self._lock:
+            return self._feed(float(t), bool(on))
+
+    def _feed(self, t: float, on: bool) -> List[ArmEvent]:
+        if on == self.on:
+            return []
+        self.on = on
+        out: List[ArmEvent] = []
+        if on:
+            self._was_on_at_start = False
+            gone = self._expire(t)
+            if gone is not None:
+                out.append(gone)
+            self._rise = t
+            if self.armed:
+                self.acting, self.armed = self.armed, ""
+                if self.acting == ARM_CAPTURE:
+                    self.captures += 1
+                    out.append(ArmEvent(EV_CAPTURE, t, ARM_CAPTURE))
+                else:
+                    self.recordings += 1
+                    out.append(ArmEvent(EV_RECORD_START, t, ARM_RECORD))
+            return out
+        rise, self._rise = self._rise, None
+        if rise is None:
+            if self._was_on_at_start:
+                self._was_on_at_start = False
+                self.ignored += 1
+                out.append(ArmEvent(EV_IGNORED, t, "", t - self.started,
+                                    "the line was already on when "
+                                    "watching began"))
+            return out
+        width = t - rise
+        acting, self.acting = self.acting, ""
+        if acting == ARM_RECORD:
+            out.append(ArmEvent(EV_RECORD_END, t, ARM_RECORD, width))
+            return out
+        if acting == ARM_CAPTURE:
+            return out          # the capture was taken at its rising edge
+        code = self.settings.classify_arm(width)
+        if not code:
+            self.ignored += 1
+            out.append(ArmEvent(EV_IGNORED, rise, "", width,
+                                "matches no arm code"))
+            return out
+        self.counts[code] += 1
+        self.armed, self.armed_at = code, t
+        out.append(ArmEvent(EV_ARMED, rise, code, width))
+        return out
+
+
+def learned_arm_settings(groups: List[Dict[str, float]]) -> Dict[str, float]:
+    """Arm settings from exactly two learned groups: the shorter is Arm
+    capture, the longer Arm record, each tolerance wide enough for what
+    was seen plus half again (at least 10%) and short of the other. {}
+    otherwise: the pulses that act after an arm can be any length, so
+    with more groups which two are the codes is the user's to say."""
+    if len(groups) != 2:
+        return {}
+    ends = [groups[0], groups[-1]]
+    out: Dict[str, float] = {}
+    gap = ends[1]["ms"] - ends[0]["ms"]
+    for code, g in zip(ARM_CODES, ends):
+        spread = max(g["ms"] - g["shortest"], g["longest"] - g["ms"])
+        tol = max(10.0, 150.0 * spread / g["ms"])
+        tol = min(tol, 0.45 * gap / g["ms"] * 100.0)
+        out[f"{code}_ms"] = float(g["ms"])
+        out[f"{code}_tol"] = float(round(tol, 1))
+    return out
 
 
 #: Pulses within this share of each other's length are one group when
@@ -1427,7 +1706,10 @@ PICKS_COLUMNS = ("pick", "camera", "received", "message", "unit",
                  # "around" for a pick around one message, "window" for
                  # one; the rest are a window's)
                  "kind", "between_got", "stop_message", "stopped",
-                 "window_s", "frames_lost")
+                 "window_s", "frames_lost",
+                 # 21 December 2026: an Optris (thermal) window's video
+                 # and its summed picture in colour
+                 "video_file", "picture_file")
 
 
 def _stamp(wall: float) -> str:
@@ -1537,6 +1819,38 @@ class WindowJob:
         self.seen = 0
         self.notes: List[str] = []
         self._no_folder = False
+        #: An Optris (thermal) window (21 December 2026): its video, and
+        #: whether its frames are thermal (None: not known yet)
+        self.thermal: Optional[bool] = None
+        self.video: Any = None
+        self.palette = ""
+
+    def _thermal(self) -> Any:
+        """council_core.optris_camera (numpy and OpenCV live there)."""
+        from typhon_plugin_api import builtin
+        return builtin.optris()
+
+    def _video(self, held: Held, folder: Optional[Path]) -> None:
+        """An Optris frame into the window's video.mp4."""
+        meta = getattr(held.frame, "meta", None) or {}
+        if self.thermal is None:
+            try:
+                self.thermal = bool(self._thermal().is_thermal(meta))
+            except Exception:                             # noqa: BLE001
+                self.thermal = False
+        if not self.thermal or folder is None:
+            return
+        try:
+            if self.video is None:
+                self.video = self._thermal().ThermalVideo(
+                    folder / VIDEO_FILE)
+                view = meta.get("thermal_view") or ("",)
+                self.palette = str(view[0])
+            self.video.add(held.frame.image, meta, held.t)
+        except Exception as exc:                          # noqa: BLE001
+            self.thermal = False
+            if len(self.notes) < 5:
+                self.notes.append(f"video: {type(exc).__name__}: {exc}")
 
     def _make_folder(self) -> Optional[Path]:
         if self.folder is None and not self._no_folder:
@@ -1558,9 +1872,12 @@ class WindowJob:
             if self.first == "":
                 self.first = index
             self.last = index
-            if s.save_max or s.save_sum:
-                self.stacker.add(image)
             folder = self._make_folder()
+            self._video(held, folder)
+            if self.thermal and self.stacker.first is None:
+                self.stacker.want_sum = True    # for its summed picture
+            if s.save_max or s.save_sum or self.thermal:
+                self.stacker.add(image)
             if s.save_frames and folder is not None:
                 name = (f"frame_{index}.png" if index != "" else
                         f"frame_n{self.seen:05d}.png")
@@ -1576,6 +1893,38 @@ class WindowJob:
                         self.notes.append(f"frame {index}: {exc}")
         finally:
             self.gate.written(held.nbytes)
+
+    def _thermal_files(self, folder: Optional[Path], total: Any,
+                       row: Dict[str, Any], notes: List[str]) -> None:
+        """An Optris window's video closed, and its summed picture in colour
+        saved (picture.png in the window's folder and, ticked,
+        <run>_recording_NNNN.png beside the camera's own frames)."""
+        video, self.video = self.video, None
+        if video is not None:
+            try:
+                frames = video.close()
+                if frames:
+                    row["video_file"] = VIDEO_FILE
+                if video.error:
+                    notes.append(f"video: {video.error}")
+                elif video.skipped:
+                    notes.append(f"video: {video.skipped} frames left out")
+            except Exception as exc:                      # noqa: BLE001
+                notes.append(f"video: {type(exc).__name__}: {exc}")
+        if total is None or folder is None:
+            return
+        try:
+            picture = self._thermal().summed_picture(
+                total, self.stacker.used, self.palette or "Iron")
+            data = png_bytes(picture)
+            write_new(folder / PICTURE_FILE, data)
+            row["picture_file"] = PICTURE_FILE
+            gate = self.gate
+            if gate.settings.recording_picture and gate.folder is not None:
+                stem = f"{gate.run}_recording_{self.window.number:04d}"
+                write_new(free_name(gate.folder, stem, ".png"), data)
+        except Exception as exc:                          # noqa: BLE001
+            notes.append(f"summed picture: {type(exc).__name__}: {exc}")
 
     def close(self) -> Dict[str, Any]:
         """The max and sum saved and the row written (after every frame:
@@ -1615,12 +1964,31 @@ class WindowJob:
             notes.append(f"{self.stacker.skipped} frames of another size or "
                          f"type were left out of max and sum")
         top, total = self.stacker.result()
+        if self.thermal:
+            self._thermal_files(folder, total, row, notes)
+        s = self.gate.settings
         if folder is not None:
-            _save_stacks(folder, top, total, row, notes)
+            _save_stacks(folder, top if s.save_max else None,
+                         total if s.save_sum else None, row, notes)
         self.stacker = Stacker(False, False)     # let the arrays go
         row["note"] = "; ".join(notes)
         _append_row(top_folder / self.gate.csv_name, row)
         return row
+
+
+#: An Optris window's files (21 December 2026).
+VIDEO_FILE = "video.mp4"
+PICTURE_FILE = "picture.png"
+
+
+def free_name(folder: Path, stem: str, suffix: str) -> Path:
+    """`folder/stem+suffix`, or stem_2, stem_3 ... where that is taken."""
+    path = folder / f"{stem}{suffix}"
+    n = 2
+    while path.exists():
+        path = folder / f"{stem}_{n}{suffix}"
+        n += 1
+    return path
 
 
 def _index(frame: Any) -> Any:
@@ -1642,7 +2010,8 @@ def pulse_row(number: int, pulse: Pulse, wall: float, did: str,
     start)."""
     return {"pulse": int(number), "started": _stamp(wall),
             "length_ms": f"{pulse.width_s * 1000:.2f}",
-            "taken_as": CODE_WORDS.get(pulse.code, ""), "did": did,
+            "taken_as": (CODE_WORDS.get(pulse.code) or
+                         ARM_WORDS.get(pulse.code, "")), "did": did,
             "ignored": pulse.ignored, "line": line}
 
 

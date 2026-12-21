@@ -611,7 +611,12 @@ The same folder, manifest, review and approval apply to:
   thread of its own, rather than counting edges, so it knows a rising
   edge from a falling one. A frame waits in the buffer for a set lag
   before picks and windows see it, so a code known only when its pulse
-  ends can still act from when the pulse started.
+  ends can still act from when the pulse started. Its arm codes (21
+  December 2026) act on the pulse AFTER a code, at that pulse's edges,
+  on chosen cameras (`pick(..., cameras=)`, `open_window(..., cameras=)`),
+  and a window whose frames carry the Optris thermal view is also saved as
+  a video and a summed colour picture through `builtin.optris()`
+  (`ThermalVideo`, `summed_picture`).
   The built-in Layer defects (`typhon_plugins/layer_defects/`, guide
   `docs/typhon_layer_defects.md`) is a panel, datasets and run-hooks
   feature whose numpy, scipy and scikit-learn code is in

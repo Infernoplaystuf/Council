@@ -32,7 +32,10 @@ INTRO = ("Keeps the last frames of a triggered run in memory and saves the "
          "ones around each serial message, or every frame from a start to "
          "a stop (two serial messages, or a camera input line going on then "
          "off), or acts on pulse codes on one line (capture now, start, "
-         "end, told apart by pulse length), with a max and a sum frame if "
+         "end, told apart by pulse length), or on arm codes (a short "
+         "pulse arms a capture, a longer one a recording, done by the next "
+         "pulse: an Optris recording becomes a video), with a max and a "
+         "sum frame if "
          "ticked. In Triggering use "
          "\"Triggered: snapshot\" from Software. "
          "Guide: docs/typhon_buffer_pick.md.")
@@ -157,19 +160,51 @@ class BufferPickPanel(QWidget):
             "length adds no delay to what is saved.", self.codes_group)
         codes_intro.setWordWrap(True)
         cform.addRow(codes_intro)
+        self.codes_intro = codes_intro
         self.code_ms: Dict[str, QDoubleSpinBox] = {}
         self.code_tol: Dict[str, QDoubleSpinBox] = {}
-        for code in core.CODES:
-            row = QHBoxLayout()
-            ms = _spin(self.codes_group, 0.0, 100000.0,
+        #: each code's row (a widget, so it can be shown or hidden)
+        self.code_rows: Dict[str, QWidget] = {}
+        for code in core.CODES + core.ARM_CODES:
+            holder = QWidget(self.codes_group)
+            row = QHBoxLayout(holder)
+            row.setContentsMargins(0, 0, 0, 0)
+            ms = _spin(holder, 0.0, 100000.0,
                        float(getattr(s, f"{code}_ms")), 1, " ms")
-            tol = _spin(self.codes_group, 0.0, 95.0,
+            tol = _spin(holder, 0.0, 95.0,
                         float(getattr(s, f"{code}_tol")), 0, " %")
             tol.setPrefix("± ")
             row.addWidget(ms, 1)
             row.addWidget(tol, 1)
             self.code_ms[code], self.code_tol[code] = ms, tol
-            cform.addRow(core.CODE_WORDS[code], row)
+            self.code_rows[code] = holder
+            cform.addRow(core.CODE_WORDS.get(code) or core.ARM_WORDS[code],
+                         holder)
+        self.codes_form = cform
+        # Arm codes (21 December 2026): what the next pulse does, and where
+        self.arm_timeout_box = _spin(self.codes_group, 0.1, 3600.0,
+                                     s.arm_timeout_s, 1, " s")
+        self.arm_timeout_box.setToolTip("An arm with no pulse after it "
+                                        "within this time is dropped")
+        cform.addRow("An arm waits at most", self.arm_timeout_box)
+        self.capture_on_edit = QLineEdit(s.capture_cameras, self.codes_group)
+        self.capture_on_edit.setPlaceholderText("every buffered camera")
+        self.capture_on_edit.setToolTip(
+            "Camera slots the capture is taken on, comma separated (cam1, "
+            "cam2 ...); empty: every buffered camera")
+        cform.addRow("Capture on", self.capture_on_edit)
+        self.record_on_edit = QLineEdit(s.record_cameras, self.codes_group)
+        self.record_on_edit.setPlaceholderText("every buffered camera")
+        self.record_on_edit.setToolTip(
+            "Camera slots that record from the armed pulse's rising edge "
+            "to its falling edge (the Optris and the NIR camera); empty: "
+            "every buffered camera")
+        cform.addRow("Record on", self.record_on_edit)
+        self.recording_picture_box = QCheckBox(
+            "Put each Optris recording's summed picture beside its frames "
+            "(slider, filmstrip, Multicam)", self.codes_group)
+        self.recording_picture_box.setChecked(s.recording_picture)
+        cform.addRow(self.recording_picture_box)
         self.gap_box = _spin(self.codes_group, 0.0, 10000.0, s.min_gap_ms,
                              1, " ms")
         self.gap_box.setToolTip("A pulse starting sooner than this after "
@@ -343,16 +378,18 @@ class BufferPickPanel(QWidget):
         self.line_camera_box.currentTextChanged.connect(
             self._line_camera_edited)
         for edit in (self.custom_edit, self.match_edit, self.sim_text,
-                     self.start_edit, self.stop_edit):
+                     self.start_edit, self.stop_edit, self.capture_on_edit,
+                     self.record_on_edit):
             edit.editingFinished.connect(self._edited)
         for spin in (self.before_box, self.after_box, self.memory_box,
                      self.sim_every, self.pad_before_box,
                      self.pad_after_box, self.gap_box, self.cap_before_box,
-                     self.cap_after_box, *self.code_ms.values(),
+                     self.cap_after_box, self.arm_timeout_box,
+                     *self.code_ms.values(),
                      *self.code_tol.values()):
             spin.valueChanged.connect(self._edited)
         for box in (self.enabled_box, self.frames_box, self.max_box,
-                    self.sum_box):
+                    self.sum_box, self.recording_picture_box):
             box.toggled.connect(self._edited)
         self.refresh_button.clicked.connect(self._fill_ports)
         self.listen_button.clicked.connect(self.toggle_listen)
@@ -488,6 +525,10 @@ class BufferPickPanel(QWidget):
                 "min_gap_ms": self.gap_box.value(),
                 "capture_before": self.cap_before_box.value(),
                 "capture_after": self.cap_after_box.value(),
+                "arm_timeout_s": self.arm_timeout_box.value(),
+                "capture_cameras": self.capture_on_edit.text().strip(),
+                "record_cameras": self.record_on_edit.text().strip(),
+                "recording_picture": self.recording_picture_box.isChecked(),
                 **{f"{c}_ms": b.value() for c, b in self.code_ms.items()},
                 **{f"{c}_tol": b.value() for c, b in self.code_tol.items()}}
 
@@ -505,8 +546,31 @@ class BufferPickPanel(QWidget):
                   self.ending_box.currentText() == core.ENDING_CUSTOM)
         _show_row(self.port_form, self.sim_every, simulated)
         _show_row(self.port_form, self.sim_text, simulated)
-        pulses = self.mode_box.currentText() == core.MODE_PULSES
+        arm = self.mode_box.currentText() == core.MODE_ARM
+        coded = self.mode_box.currentText() == core.MODE_PULSES
+        pulses = coded or arm
         window = self.mode_box.currentText() == core.MODE_WINDOW
+        for code in core.CODES:
+            _show_row(self.codes_form, self.code_rows[code], coded)
+        for code in core.ARM_CODES:
+            _show_row(self.codes_form, self.code_rows[code], arm)
+        _show_row(self.codes_form, self.gap_box, coded)
+        for field in (self.arm_timeout_box, self.capture_on_edit,
+                      self.record_on_edit):
+            _show_row(self.codes_form, field, arm)
+        self.recording_picture_box.setVisible(arm)
+        self.codes_group.setTitle("Arm codes (one wire)" if arm
+                                  else "Pulse codes (one wire)")
+        self.codes_intro.setText(
+            "A pulse whose length is an arm code arms; the NEXT pulse does "
+            "it: its rising edge is the capture (on the Capture on "
+            "cameras), or starts a recording that its falling edge ends "
+            "(on the Record on cameras: an Optris recording is saved as a "
+            "video with its summed picture; a NIR camera's frames as a max "
+            "and a sum)." if arm else
+            "Each pulse on the line is timed from on to off and matched to "
+            "a code. It acts from the moment the pulse started, so its "
+            "length adds no delay to what is saved.")
         line = pulses or (window and
                           self.from_box.currentText() == core.FROM_LINE)
         _show_row(self.mode_form, self.from_box, window)
@@ -605,7 +669,7 @@ class BufferPickPanel(QWidget):
     def _status_words(self) -> str:
         st = self.plugin.status()
         parts = []
-        if st["running"] and self.plugin.settings.pulses:
+        if st["running"] and self.plugin.settings.timed:
             parts.append(f"run {st['run']}: {st['pulses']} pulse(s), "
                          f"{st['picks']} capture(s)/window(s)")
             parts.append(f"window {st['window_open']} open"
@@ -662,7 +726,8 @@ class BufferPickPanel(QWidget):
                                   else "Learn (20 s)")
         self.learn_button.setEnabled(not running)
         self.use_learned_button.setEnabled(
-            len(self.plugin.learn_groups) == 3 and not learning)
+            len(self.plugin.learn_groups) ==
+            (2 if self.plugin.settings.arm else 3) and not learning)
         if self._was_learning and not learning:
             # learning ended by itself: what it found
             self.learn_label.setText(self.plugin.learned_words())

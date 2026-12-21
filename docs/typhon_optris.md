@@ -71,6 +71,7 @@ How to use the signal:
 | **Record while the PIF input is on** (what the old script did) | Tick **Buffer and pick**. In its window, set **Save** to **Everything from a start to a stop**, start and stop from **Camera input line: on, then off**, **Camera with the line** = the Optris, **Input line** = PIF DI1, open while **High**. Set the Optris (and any other camera to record) to Triggered: snapshot from Software. Every frame while the input is on is saved per window. |
 | **Drive a Basler / NIR camera from the RTC signal** | The same, but tick only the Basler under **Buffer these cameras** and keep the Optris as **Camera with the line**. The line camera need not be buffered. |
 | **Pulse codes** (capture now / start / end on one wire, PR 117) | Buffer and pick's **Pulse codes from a line**, with the Optris as the line camera and PIF DI1 as the line. Make the pulses **longer than a few thermal frames**: about 50 / 150 / 300 ms rather than 5 / 20 / 50 ms. **Learn** measures what the card really sends. |
+| **Arm codes: capture / record on the next pulse** (Andy's rig, 21 December 2026) | Y-split the wire into a **Basler's** input line, not the PIF. Buffer and pick's **Arm codes from a line**: a ~20 ms pulse arms a capture (the next rising edge captures on the camera you pick), a ~60 ms pulse arms a recording (the next pulse's rising edge starts the Optris and the NIR, its falling edge ends them). Each Optris recording is saved as `video.mp4` with its summed picture (`picture.png`, also `<run>_recording_NNNN.png` beside the frames for the filmstrip and Multicam); the NIR's as max and sum. See `docs/typhon_buffer_pick.md`. |
 
 **Timing.** The plugin reads the PIF through the SDK about every
 millisecond. Optris documents that the PIF refreshes its inputs at most
@@ -81,6 +82,13 @@ saves. None of this has been measured on a real camera yet. If one frame
 is too coarse, split the RTC wire with a Y cable into the PIF and a
 Basler's input line (or the CXP grabber's input) for microsecond timing.
 Check the voltage levels first.
+
+**The PIF cannot tell 2 ms from 4 ms.** Andy's card first sent a 2 ms and
+a 4 ms pulse (21 December 2026). One sample per thermal frame misses most
+such pulses and cannot measure the ones it catches, so those codes go into
+a Basler's line with Buffer and pick's arm codes, made longer (about 20
+and 60 ms): the Basler's level is read about every millisecond, which
+still cannot part 2 ms from 4 ms reliably.
 
 ## Code
 

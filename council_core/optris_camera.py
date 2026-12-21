@@ -189,3 +189,132 @@ def enumeration_options(network: bool) -> Any:
     from optris_sdk.discovery import EnumerationOptions
 
     return EnumerationOptions(include_network=True)
+
+
+# ======================================================================
+# A thermal recording: its video and its summed picture (Buffer and
+# pick's arm codes, 21 December 2026)
+# ======================================================================
+#: Frames held before a video is opened, to measure the frame rate.
+RATE_FRAMES = 10
+#: The frame rate a video is given when it cannot be measured.
+DEFAULT_FPS = 30.0
+
+
+def is_thermal(meta: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a frame's meta says it is an Optris frame of codes."""
+    return bool(meta) and isinstance(meta.get(VIEW_KEY), (tuple, list))
+
+
+def _fps(times: Sequence[float]) -> float:
+    if len(times) >= 2 and times[-1] > times[0]:
+        fps = (len(times) - 1) / (times[-1] - times[0])
+        return float(min(240.0, max(1.0, fps)))
+    return DEFAULT_FPS
+
+
+def _even(picture: Any) -> Any:
+    """An RGB picture cropped to even width and height (what most MP4
+    players need)."""
+    h, w = picture.shape[:2]
+    return picture[:h - (h % 2) or h, :w - (w % 2) or w]
+
+
+class ThermalVideo:
+    """An Optris recording as an MP4 (`path`), each frame in colour as the
+    live view shows it (the frame's own palette and scale). The first
+    RATE_FRAMES frames are held to measure the frame rate (from `t`, in
+    seconds), then written; the rest go straight in. Needs OpenCV
+    (requirements.txt)."""
+
+    def __init__(self, path: Any) -> None:
+        self.path = str(path)
+        self._held: list = []
+        self._times: list = []
+        self._writer: Any = None
+        self._size: Optional[Tuple[int, int]] = None
+        self.frames = 0
+        self.skipped = 0
+        self.fps = 0.0
+        self.error = ""
+
+    def add(self, codes: Any, meta: Optional[Mapping[str, Any]],
+            t: float) -> None:
+        view = (meta or {}).get(VIEW_KEY)
+        if not isinstance(view, (tuple, list)) or len(view) != 3:
+            self.skipped += 1
+            return
+        palette, lo_code, hi_code = view
+        picture = _even(colour(codes, str(palette), int(lo_code),
+                               int(hi_code)))
+        if self._writer is None:
+            self._held.append(picture)
+            self._times.append(float(t))
+            if len(self._held) >= RATE_FRAMES:
+                self._open()
+            return
+        self._write(picture)
+
+    def _open(self) -> None:
+        import cv2
+
+        held, self._held = self._held, []
+        if not held:
+            return
+        self.fps = _fps(self._times)
+        h, w = held[0].shape[:2]
+        self._size = (w, h)
+        writer = cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"),
+                                 self.fps, (w, h))
+        if not writer.isOpened():
+            self.error = f"OpenCV could not open {self.path} for writing"
+            self.skipped += len(held)
+            self._writer = False
+            return
+        self._writer = writer
+        for picture in held:
+            self._write(picture)
+
+    def _write(self, picture: Any) -> None:
+        if not self._writer:
+            self.skipped += 1
+            return
+        if (picture.shape[1], picture.shape[0]) != self._size:
+            self.skipped += 1          # another size: a video has one
+            return
+        import cv2
+
+        self._writer.write(cv2.cvtColor(picture, cv2.COLOR_RGB2BGR))
+        self.frames += 1
+
+    def close(self) -> int:
+        """The video finished. How many frames it holds."""
+        if self._writer is None:
+            self._open()
+        writer, self._writer = self._writer, False
+        if writer:
+            writer.release()
+        return self.frames
+
+
+def summed_picture(total: Any, frames: int,
+                   palette: str = DEFAULT_PALETTE) -> Any:
+    """A recording's summed codes (`total`, the sum of `frames` frames) as
+    an RGB picture through `palette`, scaled from its coolest to its
+    hottest pixel (the sum divided by the frames is the mean temperature,
+    so the picture is the sum's, in °C terms). Pixels with no reading in
+    some frame pull their sum down; a pixel never read stays black."""
+    data = np.asarray(total, dtype=np.float64)
+    n = max(1, int(frames))
+    mean = data / n
+    measured = mean >= 1.0
+    if not measured.any():
+        return np.zeros(data.shape + (3,), dtype=np.uint8)
+    lo = float(mean[measured].min())
+    hi = float(mean[measured].max())
+    codes = np.clip(np.rint(mean), 0, CODE_MAX).astype(np.uint16)
+    codes[~measured] = NO_READING
+    lo_code, hi_code = int(np.floor(lo)), int(np.ceil(hi))
+    if hi_code <= lo_code:
+        hi_code = lo_code + 1
+    return colour(codes, palette, max(1, lo_code), hi_code)
