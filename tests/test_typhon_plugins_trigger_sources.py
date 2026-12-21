@@ -14,6 +14,9 @@ triggering pop-out's step, docs/handoff/typhon_triggering_2026-11-02.md).
 
 Offscreen, temporary folders and plugin homes only.
 """
+# It asserts how long things take: tests/run_all.py runs it by itself,
+# after the other files, so a loaded CI runner does not fail it.
+# run_all: alone
 from __future__ import annotations
 
 import os
@@ -312,13 +315,22 @@ def test_a_record_run_on_the_simulated_camera(plugin_project, tmp_path):
     said = frame_camera.capture_now()["summary"]
     assert "recording for 0.4 s" in said, said
     assert wait_for(lambda: session.stats().recorded >= 3)
-    time.sleep(0.6)
-    recorded = session.stats().recorded
-    time.sleep(0.3)
-    assert session.stats().recorded == recorded, "it stopped after 0.4 s"
+    # Frames go on coming well past the 0.4 s (the camera runs at 30 a
+    # second); then Stop.
+    grabbed = session.stats().grabbed
+    assert wait_for(lambda: session.stats().grabbed >= grabbed + 30)
     frame_camera.stop()
     run = next(folder.glob("*_frames.csv")).name[:-len("_frames.csv")]
     files = run_files(folder, run)
     assert {r["trigger"] for r in files["frames"]} == {"1"}
+    # It stopped after 0.4 s: every frame saved ARRIVED within 0.4 s of the
+    # trigger (the books' own test, tag()), and there are no more of them
+    # than 0.4 s holds. It was "the saved count did not move between 0.6 s
+    # and 0.9 s", which a slow runner's save queue still draining at 0.6 s
+    # failed (Windows CI, PR #118: 12 frames, all in the window).
+    late = [r for r in files["frames"]
+            if float(r["arrived"]) - float(r["trigger_time"]) > 0.4 + 1e-3]
+    assert not late, late
+    assert 3 <= len(files["frames"]) <= 0.4 * 30 + 2, len(files["frames"])
     assert files["end"]["capture"]["mode"] == tg.MODE_RECORD
     assert files["end"]["capture"]["record_s"] == 0.4

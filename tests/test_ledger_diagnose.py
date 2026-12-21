@@ -7,6 +7,9 @@ skip list left as it was.
 
 Run:  python -m pytest tests/test_ledger_diagnose.py -q
 """
+# It asserts how long things take: tests/run_all.py runs it by itself,
+# after the other files, so a loaded CI runner does not fail it.
+# run_all: alone
 from __future__ import annotations
 
 import os
@@ -110,14 +113,25 @@ def test_a_crash_is_named():
 
 def test_a_stall_writes_every_threads_stack_to_the_log(tmp_path):
     log = tmp_path / "steps.log"
+    # stuck_here waits, in C calls only, for the first dump to land, then
+    # stops the dumps BEFORE it returns. It slept a fixed 2.0 s with a dump
+    # every 0.5 s: the 4th dump fell on the moment the main thread woke and
+    # ran on, and faulthandler, reading that thread's frames without the
+    # GIL, crashed the child (0xC0000005, Windows CI on PR #118).
     code = textwrap.dedent(f"""
-        import time
+        import faulthandler, os, time
         from council_core import ledger_diagnose as ld
         ld.STALL_S = 0.5
-        say = ld._Notes({str(log)!r})
+        log = {str(log)!r}
+        say = ld._Notes(log)
         say("== step: stuck")
         def stuck_here():
-            time.sleep(2.0)
+            size = os.stat(log).st_size
+            end = time.monotonic() + 30.0
+            while os.stat(log).st_size == size and time.monotonic() < end:
+                time.sleep(0.05)
+            time.sleep(0.2)                 # the dump finishes writing
+            faulthandler.cancel_dump_traceback_later()
         stuck_here()
     """)
     subprocess.run([sys.executable, "-c", code], cwd=str(ROOT), timeout=60, check=True,
