@@ -6,7 +6,10 @@ before and after (frames or seconds), what is saved (the frames, a max
 frame, a sum frame), the memory limit; Listen to the port, Pick now, and a
 log of the messages and picks. Or (15 December 2026) every frame from a
 start to a stop: two serial messages, or a camera's input line going on
-and then off; Start now and Stop now. Every edit is kept in the project at once;
+and then off; Start now and Stop now. Or (21 December 2026) pulse codes on
+one line: three rows of length (ms) and tolerance (±%) for capture now,
+start acquisition and end acquisition, the least gap, what a capture
+keeps, Learn, and the last pulses. Every edit is kept in the project at once;
 a run in progress keeps the settings it started with.
 
 Qt widgets only (QtCore, QtGui, QtWidgets: design 3.11's rule for panels).
@@ -28,7 +31,9 @@ REFRESH_MS = 500
 INTRO = ("Keeps the last frames of a triggered run in memory and saves the "
          "ones around each serial message, or every frame from a start to "
          "a stop (two serial messages, or a camera input line going on then "
-         "off), with a max and a sum frame if ticked. In Triggering use "
+         "off), or acts on pulse codes on one line (capture now, start, "
+         "end, told apart by pulse length), with a max and a sum frame if "
+         "ticked. In Triggering use "
          "\"Triggered: snapshot\" from Software. "
          "Guide: docs/typhon_buffer_pick.md.")
 
@@ -142,6 +147,66 @@ class BufferPickPanel(QWidget):
         self.pad_after_box = _spin(mode_group, 0.0, 100000.0, s.pad_after, 2)
         mform.addRow("Also keep after the stop", self.pad_after_box)
         col.addWidget(mode_group)
+
+        # -- pulse codes ------------------------------------------------------
+        self.codes_group = QGroupBox("Pulse codes (one wire)", body)
+        cform = QFormLayout(self.codes_group)
+        codes_intro = QLabel(
+            "Each pulse on the line is timed from on to off and matched to "
+            "a code. It acts from the moment the pulse started, so its "
+            "length adds no delay to what is saved.", self.codes_group)
+        codes_intro.setWordWrap(True)
+        cform.addRow(codes_intro)
+        self.code_ms: Dict[str, QDoubleSpinBox] = {}
+        self.code_tol: Dict[str, QDoubleSpinBox] = {}
+        for code in core.CODES:
+            row = QHBoxLayout()
+            ms = _spin(self.codes_group, 0.0, 100000.0,
+                       float(getattr(s, f"{code}_ms")), 1, " ms")
+            tol = _spin(self.codes_group, 0.0, 95.0,
+                        float(getattr(s, f"{code}_tol")), 0, " %")
+            tol.setPrefix("± ")
+            row.addWidget(ms, 1)
+            row.addWidget(tol, 1)
+            self.code_ms[code], self.code_tol[code] = ms, tol
+            cform.addRow(core.CODE_WORDS[code], row)
+        self.gap_box = _spin(self.codes_group, 0.0, 10000.0, s.min_gap_ms,
+                             1, " ms")
+        self.gap_box.setToolTip("A pulse starting sooner than this after "
+                                "the last one ended is ignored (0: no "
+                                "limit)")
+        cform.addRow("Least gap between pulses", self.gap_box)
+        self.cap_before_box = _spin(self.codes_group, 0.0, 100000.0,
+                                    s.capture_before, 2)
+        self.cap_before_box.setToolTip("Frames handed over before the "
+                                       "capture pulse started (from the "
+                                       "buffer)")
+        cform.addRow("Capture keeps before", self.cap_before_box)
+        self.cap_after_box = _spin(self.codes_group, 0.0, 100000.0,
+                                   s.capture_after, 2)
+        self.cap_after_box.setToolTip("Frames handed over from the capture "
+                                      "pulse's start on (1 frame: the "
+                                      "first after it)")
+        cform.addRow("Capture keeps from the pulse on", self.cap_after_box)
+        learn_row = QHBoxLayout()
+        self.learn_button = QPushButton("Learn (20 s)", self.codes_group)
+        self.learn_button.setToolTip(
+            "Between runs: times the pulses on the line for 20 seconds. "
+            "Send each kind a few times")
+        self.use_learned_button = QPushButton("Use learned lengths",
+                                              self.codes_group)
+        learn_row.addWidget(self.learn_button)
+        learn_row.addWidget(self.use_learned_button)
+        cform.addRow(learn_row)
+        self.learn_label = QLabel("", self.codes_group)
+        self.learn_label.setWordWrap(True)
+        cform.addRow(self.learn_label)
+        self.pulses_view = QPlainTextEdit(self.codes_group)
+        self.pulses_view.setReadOnly(True)
+        self.pulses_view.setMaximumHeight(110)
+        self.pulses_view.setPlaceholderText("The last pulses of a run")
+        cform.addRow(self.pulses_view)
+        col.addWidget(self.codes_group)
 
         port_group = QGroupBox("Serial port (this machine's device)", body)
         self.port_group = port_group
@@ -261,6 +326,7 @@ class BufferPickPanel(QWidget):
         self.log_view.setMinimumHeight(140)
         col.addWidget(self.log_view)
         self._logged: Any = None
+        self._was_learning = False
 
         self._fill_ports()
         self._fill_line_cameras()
@@ -281,7 +347,9 @@ class BufferPickPanel(QWidget):
             edit.editingFinished.connect(self._edited)
         for spin in (self.before_box, self.after_box, self.memory_box,
                      self.sim_every, self.pad_before_box,
-                     self.pad_after_box):
+                     self.pad_after_box, self.gap_box, self.cap_before_box,
+                     self.cap_after_box, *self.code_ms.values(),
+                     *self.code_tol.values()):
             spin.valueChanged.connect(self._edited)
         for box in (self.enabled_box, self.frames_box, self.max_box,
                     self.sum_box):
@@ -292,6 +360,8 @@ class BufferPickPanel(QWidget):
         self.pick_button.clicked.connect(self.pick_now)
         self.start_button.clicked.connect(self.start_now)
         self.stop_button.clicked.connect(self.stop_now)
+        self.learn_button.clicked.connect(self.learn)
+        self.use_learned_button.clicked.connect(self.use_learned)
 
         self.timer = QTimer(self)
         self.timer.setInterval(REFRESH_MS)
@@ -414,7 +484,12 @@ class BufferPickPanel(QWidget):
                 "line": self.line_box.currentText().strip(),
                 "line_active": self.active_box.currentText(),
                 "pad_before": self.pad_before_box.value(),
-                "pad_after": self.pad_after_box.value()}
+                "pad_after": self.pad_after_box.value(),
+                "min_gap_ms": self.gap_box.value(),
+                "capture_before": self.cap_before_box.value(),
+                "capture_after": self.cap_after_box.value(),
+                **{f"{c}_ms": b.value() for c, b in self.code_ms.items()},
+                **{f"{c}_tol": b.value() for c, b in self.code_tol.items()}}
 
     def _edited(self, *_: Any) -> None:
         if self._loading:
@@ -430,31 +505,40 @@ class BufferPickPanel(QWidget):
                   self.ending_box.currentText() == core.ENDING_CUSTOM)
         _show_row(self.port_form, self.sim_every, simulated)
         _show_row(self.port_form, self.sim_text, simulated)
+        pulses = self.mode_box.currentText() == core.MODE_PULSES
         window = self.mode_box.currentText() == core.MODE_WINDOW
-        line = window and self.from_box.currentText() == core.FROM_LINE
+        line = pulses or (window and
+                          self.from_box.currentText() == core.FROM_LINE)
         _show_row(self.mode_form, self.from_box, window)
         for field in (self.start_edit, self.stop_edit):
             _show_row(self.mode_form, field, window and not line)
         for field in (self.line_camera_box, self.line_box, self.active_box):
             _show_row(self.mode_form, field, line)
+        self.mode_form.labelForField(self.active_box).setText(
+            "The line is on (a pulse) when it is" if pulses else
+            "Window is open while the line is")
         for field in (self.pad_before_box, self.pad_after_box):
-            _show_row(self.mode_form, field, window)
+            _show_row(self.mode_form, field, window or pulses)
+        self.codes_group.setVisible(pulses)
         self.port_group.setVisible(not line)
-        _show_row(self.pick_form, self.match_box, not window)
-        _show_row(self.pick_form, self.match_edit, not window and
+        around = not (window or pulses)
+        _show_row(self.pick_form, self.match_box, around)
+        _show_row(self.pick_form, self.match_edit, around and
                   self.match_box.currentText() == core.MATCH_TEXT)
-        _show_row(self.pick_form, self.before_box, not window)
-        _show_row(self.pick_form, self.after_box, not window)
-        self.pick_group.setTitle("What is saved" if window else
-                                 "Which messages pick, and what")
+        _show_row(self.pick_form, self.before_box, around)
+        _show_row(self.pick_form, self.after_box, around)
+        self.pick_group.setTitle("Which messages pick, and what" if around
+                                 else "What is saved")
         self.listen_button.setVisible(not line)
         self.pick_button.setVisible(not window)
-        self.start_button.setVisible(window)
-        self.stop_button.setVisible(window)
+        self.pick_button.setText("Capture now" if pulses else "Pick now")
+        self.start_button.setVisible(window or pulses)
+        self.stop_button.setVisible(window or pulses)
         decimals = 0 if self.unit_box.currentText() == core.UNIT_FRAMES else 2
         suffix = " frames" if decimals == 0 else " s"
         for spin in (self.before_box, self.after_box, self.pad_before_box,
-                     self.pad_after_box):
+                     self.pad_after_box, self.cap_before_box,
+                     self.cap_after_box):
             spin.blockSignals(True)
             spin.setDecimals(decimals)
             spin.setSuffix(suffix)
@@ -495,11 +579,43 @@ class BufferPickPanel(QWidget):
         self.refresh()
         return said
 
+    def learn(self) -> str:
+        if self.plugin.learning:
+            said = self.plugin.finish_learning()
+        else:
+            said = self.plugin.learn()
+        self.learn_label.setText(said)
+        self.refresh()
+        return said
+
+    def use_learned(self) -> str:
+        said = self.plugin.apply_learned()
+        s = self.plugin.settings
+        was = self._loading
+        self._loading = True
+        for code in core.CODES:
+            self.code_ms[code].setValue(float(getattr(s, f"{code}_ms")))
+            self.code_tol[code].setValue(float(getattr(s, f"{code}_tol")))
+        self._loading = was
+        self.learn_label.setText(said)
+        self.refresh()
+        return said
+
     # -- the readout ---------------------------------------------------------
     def _status_words(self) -> str:
         st = self.plugin.status()
         parts = []
-        if st["running"] and self.plugin.settings.window:
+        if st["running"] and self.plugin.settings.pulses:
+            parts.append(f"run {st['run']}: {st['pulses']} pulse(s), "
+                         f"{st['picks']} capture(s)/window(s)")
+            parts.append(f"window {st['window_open']} open"
+                         if st["window_open"] else "no window open")
+            if st.get("line"):
+                parts.append(f"timing {st['line']}")
+            for cam, (n, size) in st["buffers"].items():
+                parts.append(f"{cam}: {n} frames held "
+                             f"({size / (1 << 20):.0f} MB)")
+        elif st["running"] and self.plugin.settings.window:
             parts.append(f"run {st['run']}: {st['windows']} window(s)")
             parts.append(f"window {st['window_open']} open"
                          if st["window_open"] else "no window open")
@@ -541,6 +657,19 @@ class BufferPickPanel(QWidget):
         self.start_button.setEnabled(running and not self.plugin.window)
         self.stop_button.setEnabled(running and bool(self.plugin.window))
         self.status_label.setText(self._status_words())
+        learning = bool(self.plugin.learning)
+        self.learn_button.setText("Stop learning" if learning
+                                  else "Learn (20 s)")
+        self.learn_button.setEnabled(not running)
+        self.use_learned_button.setEnabled(
+            len(self.plugin.learn_groups) == 3 and not learning)
+        if self._was_learning and not learning:
+            # learning ended by itself: what it found
+            self.learn_label.setText(self.plugin.learned_words())
+        self._was_learning = learning
+        pulse_text = "\n".join(self.plugin.pulse_log)
+        if self.pulses_view.toPlainText() != pulse_text:
+            self.pulses_view.setPlainText(pulse_text)
         lines = list(self.plugin.log)
         key = (len(lines), lines[-1] if lines else "")
         if key != self._logged:
