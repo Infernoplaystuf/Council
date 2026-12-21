@@ -53,12 +53,13 @@ from council_core import plugin_lists as pl  # noqa: E402
 from council_core import plugin_manifest as pm  # noqa: E402
 from council_qt.widgets import camera_wizard as cw  # noqa: E402
 from tests import fake_rig  # noqa: E402
+from tests.sim_cameras import builtin_ids  # noqa: E402
 from tests.sim_cameras import simulated_row, without_camera_sdks  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 BUILTIN = ROOT / "typhon_plugins"
-BUILTIN_IDS = [pid for pid, _folder in ph.BUILTIN_PLUGINS]
+BUILTIN_IDS = builtin_ids()  # optional camera plugins left out
 PYTHON = r"C:\envs\pylon\python.exe"
 
 

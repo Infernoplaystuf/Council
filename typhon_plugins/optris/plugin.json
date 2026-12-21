@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "typhon.optris",
+  "short": "optris",
+  "name": "Optris thermal cameras",
+  "version": "0.1.0",
+  "api": "1.0",
+  "kind": "camera",
+  "entry": "plugin:OptrisPlugin",
+  "needs": [],
+  "python": [],
+  "contributes": [
+    "run_hooks"
+  ],
+  "files": [
+    "_optris_log.csv"
+  ],
+  "network": "camera-link",
+  "capabilities": [
+    "frames",
+    "restartable",
+    "camera_clock"
+  ]
+}

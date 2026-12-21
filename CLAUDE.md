@@ -337,6 +337,12 @@ same list.
   defects.csv, after each run, Check results, 3-D view; linked cameras
   painting once on the build plate through each camera's homography;
   `council_core/layer_defects*.py`): `docs/typhon_layer_defects.md`.
+- The Optris thermal camera plugin (`typhon_plugins/optris/`, 21 December
+  2026, optional: Optris's `optris-sdk` from PyPI; temperatures saved as
+  16-bit codes, °C = code / 10 - 100, shown in colour by a view stage;
+  `<run>_optris_log.csv`; the PIF's digital inputs as camera lines
+  PIF DI1 … for Buffer and pick, the RTC card's one wire; numpy and the SDK
+  in `council_core/optris_camera.py`): `docs/typhon_optris.md`.
 - The CXP pulse layers plugin (`typhon_plugins/cxp_layers/`: Andy's
   `cxp_db15_io_exemplar.py` script; pulses into a Basler CXP frame
   grabber's DB15 I/O, counted by the grabber's TriggerInStatisticsPulseCount,

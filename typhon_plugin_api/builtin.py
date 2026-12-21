@@ -122,7 +122,8 @@ _REEXPORTS: Dict[str, Tuple[str, str]] = {
 }
 
 __all__ = sorted([*_REEXPORTS, "classifier_library", "classifier_picker",
-                  "event_analysis", "event_layers", "homography"])
+                  "event_analysis", "event_layers", "homography",
+                  "optris"])
 
 
 def classifier_library() -> Any:
@@ -168,6 +169,16 @@ def homography() -> Any:
     import importlib
 
     return importlib.import_module("council_core.homography")
+
+
+def optris() -> Any:
+    """council_core.optris_camera: typhon.optris' temperatures as 16-bit
+    codes, its live view's palettes and view stage, and Optris's SDK
+    (numpy and optris_sdk, which a plugin's folder may not import; 21
+    December 2026)."""
+    import importlib
+
+    return importlib.import_module("council_core.optris_camera")
 
 
 def layer_defects() -> Any:

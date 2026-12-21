@@ -58,9 +58,10 @@ from council_core import camera_setup as cs  # noqa: E402
 from council_core import plugin_host as ph  # noqa: E402
 from council_core import plugin_lists as pl  # noqa: E402
 from council_core import plugin_manifest as pm  # noqa: E402
+from tests.sim_cameras import builtin_ids  # noqa: E402
 from tests.sim_cameras import simulated_row, without_camera_sdks  # noqa: E402
 
-BUILTIN_IDS = [pid for pid, _folder in ph.BUILTIN_PLUGINS]
+BUILTIN_IDS = builtin_ids()  # optional camera plugins left out
 
 
 # ======================================================================
