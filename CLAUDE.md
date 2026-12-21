@@ -326,7 +326,9 @@ same list.
   of a triggered run kept in memory, and the ones around each serial
   message saved, with a max frame and a 32-bit sum frame; or every frame
   from a start to a stop, from two serial messages or a camera input line
-  going on then off, streamed to disk; the serial port
+  going on then off, streamed to disk; or pulse codes on one line, told
+  apart by length: capture now, start and end acquisition, acting from the
+  pulse's start through the buffer's lag, Learn, pulses.csv; the serial port
   set per machine, the baud rate an editable drop-down; Triggering's gate
   wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
   every frame): `docs/typhon_buffer_pick.md`.

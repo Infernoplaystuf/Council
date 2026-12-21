@@ -117,6 +117,101 @@ With a line:
 A window with no stop is closed by the end of the run and saved, with
 status "no stop came: the run ended".
 
+## Pulse codes on one wire (capture / start / end)
+
+Added 21 December 2026 for an RTC (laser scanner) card that sends its layer
+signals over **one wire** into a camera's input line. How long each pulse
+lasts says what it means:
+
+| Code | Default length | Default tolerance | What it does |
+|---|---|---|---|
+| **Capture now** | 5 ms | ±40% (3-7 ms) | A pick of the frames at the pulse, saved as `capture_NNNN/` |
+| **Start acquisition** | 20 ms | ±25% (15-25 ms) | A window opens (as in Start to stop) |
+| **End acquisition** | 50 ms | ±20% (40-60 ms) | The open window closes |
+
+Set **What a pick is → Save** to **Pulse codes from a line (capture /
+start / end)**. Then set:
+
+- **Camera with the line** and **Input line**: the camera the RTC's wire
+  goes into (Line1 is the ace's opto-coupled input). It need not be the
+  camera that is buffered: an ace can read the line while the NIR ace is
+  buffered and saved.
+- **The line is on (a pulse) when it is**: High, or Low for a signal that
+  pulls the line down.
+- The three codes' **lengths (ms)** and **tolerances (±%)**. Any code may be
+  the shortest. Each length must be at least 5 ms, no range may reach
+  below 2 ms, lengths must be at least 3 ms apart, and the ranges must not
+  overlap: Start refuses settings that break these, and the window says
+  why.
+- **Least gap between pulses** (default 10 ms): a pulse that starts sooner
+  than this after the last one ended is ignored (0: no limit).
+- **Capture keeps before / from the pulse on** (default 0 and 1, in the
+  **Count in** unit): the frames handed over before the capture pulse
+  started, and from its start on. 1 frame after is the first frame after
+  the pulse started.
+- **Also keep before the start / after the stop**: as for Start to stop.
+- **What is saved**: the frames, max and sum, for captures and windows
+  alike.
+
+**Learn (20 s)** (between runs) reads the line for 20 seconds. Send each
+kind of pulse a few times. The lengths seen are grouped. With exactly
+three groups, **Use learned lengths** sets the codes: the shortest group
+becomes capture, then start, then end. Each length is the group's middle,
+and each tolerance covers what was seen plus half again (at least 10%),
+cut back so that neighbours never overlap. If the card's order is
+different, change the lengths by hand afterwards.
+
+### How a pulse is timed, and what the delay is
+
+- The line's **level** is read about every millisecond on a thread of its
+  own (`LinePoller`). Each change is timed halfway between the last read
+  that saw the old level and the first that saw the new one. Reading the
+  level, not counting edges, means a rising edge is never taken for a
+  falling one.
+- A line with no level to read (a CoaXPress grabber's CxpTrigger) falls
+  back to the camera's edge watch: the edges are taken as on, off, on …
+  from off, and the log says so.
+- A pulse is known only when it **ends**. Its code then acts **from the
+  moment it started**: a capture takes the frames from the pulse's start,
+  a start opens its window at the start of its pulse, and an end closes
+  the window at the start of its pulse (so the end pulse's own frames are
+  not in the window). To make that possible, in this mode every frame
+  waits in the buffer for the longest code's longest length plus 50 ms
+  (110 ms with the defaults: `BufferGate.lag`) before captures and
+  windows see it. The pulse's length therefore adds no error to what is
+  saved; only the window's files are written that much later.
+- The timing error is the line read. Over USB3 one read takes a fraction
+  of a millisecond to a couple of milliseconds, so expect each start time
+  and length to be within about ±2 to 4 ms (an estimate: not yet measured
+  on a real ace). The end record's `line_error`, and the log, say if reads
+  failed.
+- The buffer keeps every frame from the last two lags, so a pulse read
+  late (the PC was busy) still gets its frames.
+- A pulse that was already on when the run started, one matching no code,
+  and one closer than the least gap are ignored and logged. A start while
+  a window is open and an end with none open do nothing and say so.
+
+### What it saves
+
+As Start to stop for windows (`window_NNNN/`), and `capture_NNNN/` for
+captures (kind `capture` in `picks.csv`). Captures and windows share one
+number series. Every pulse is also a row of `<run>_picked/pulses.csv`:
+
+| Column | Meaning |
+|---|---|
+| pulse | The pulse's number in the run |
+| started | This PC's time at the pulse's start |
+| length_ms | How long it was, in ms |
+| taken_as | Capture now / Start acquisition / End acquisition, or blank |
+| did | "capture 1", "window 2 started", "window 2 stopped", or why nothing |
+| ignored | Why it was ignored, or blank |
+| line | The camera and line |
+
+**Capture now** (the Pick now button in this mode), **Start now** and
+**Stop now** act by hand during a run. The window lists the last pulses,
+and the end record has `pulses`: seen, ignored, and how many of each
+code.
+
 ## What a pick saves
 
 | Box | Meaning |
@@ -206,11 +301,18 @@ at 9600 baud.
   their own methods, and PNG and TIFF are written with `zlib` and `struct`.
 - Typhon's core is touched only to register the plugin as built-in and
   optional (`council_core/plugin_host.py`).
+- Pulse codes: `PickSettings.code_ranges()`, `classify()`,
+  `codes_problem()` and `decision_lag()`; `PulseDecoder` (levels into
+  pulses); `learn_groups()` and `learned_settings()`; `BufferGate.lag`
+  with its `_pending` frames (`_release`, `_offer`): picks and windows may
+  start or stop at a time in the past. The plugin's `LinePoller` reads the
+  level through the `hardware_trigger` facet's `states()`.
 - The NIR trigger helper (`typhon_plugins/nir_link/`,
   `docs/typhon_nir_link.md`) reuses `BufferGate`'s windows for its NIR
   cameras: `BufferGate.csv_name` and `picked_folder()` name its CSV and
   folder.
-- Tests: `tests/test_typhon_plugins_buffer_pick.py`. They cover the buffer,
+- Tests: `tests/test_typhon_plugins_buffer_pick_pulses.py` for the pulse
+  codes, and `tests/test_typhon_plugins_buffer_pick.py`. They cover the buffer,
   frames and seconds, the memory limit, max and sum, the files, the serial
   parsing, the simulated port, and a whole run in the real Typhon (plugins)
   window with a simulated camera.
@@ -218,7 +320,8 @@ at 9600 baud.
 ## Not done yet
 
 - Not yet tried with a real serial device or a real camera, nor a real
-  start/stop line.
+  start/stop line, nor a real RTC card's pulse codes (the ±2 to 4 ms
+  timing is an estimate).
 - The PC's own clock is used, not the camera's frame timestamps.
 - Downsample is not applied to the picked frames. They are saved as the
   camera sent them.
