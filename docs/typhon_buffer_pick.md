@@ -261,7 +261,11 @@ What each recording saves, per camera, in `<run>_picked/window_NNNN/`:
 
 - **A NIR (or any) camera**: its frames if ticked, `max.png`, `sum.tif`
   and `sum_preview.png`, as Start to stop.
-- **An Optris** (frames whose meta carries the thermal view): also
+- **An Optris** (frames whose meta carries the thermal view): its frames,
+  if ticked, as **one lossless 16-bit video, `frames.mkv`**, not a PNG
+  each (22 December 2026; every code kept exactly, about half the size;
+  `council_core.optris_camera.read_codes()` or `python -m
+  council_core.optris_camera frames frames.mkv` gives them back), and
   `video.mp4`, every frame in colour as the live view shows it (the
   frame's own palette and scale; the frame rate measured from the first
   frames), and `picture.png`, **the sum of the recording** in colour (the
@@ -271,8 +275,8 @@ What each recording saves, per camera, in `<run>_picked/window_NNNN/`:
   reached (`°C = code / 10 - 100`). The same picture is copied beside the
   Optris's own frames as `<run>_recording_NNNN.png`, so the slider, the
   filmstrip and Multicam show one picture per recording. Untick the box
-  to leave it out. `picks.csv` names the files in `video_file` and
-  `picture_file`.
+  to leave it out. `picks.csv` names the files in `video_file`,
+  `picture_file` and `frames_file`.
 
 `pulses.csv` has a row for each arm (taken as Arm capture / Arm record),
 each capture (at its rising edge), each recording's end (with the

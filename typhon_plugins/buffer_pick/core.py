@@ -1709,7 +1709,9 @@ PICKS_COLUMNS = ("pick", "camera", "received", "message", "unit",
                  "window_s", "frames_lost",
                  # 21 December 2026: an Optris (thermal) window's video
                  # and its summed picture in colour
-                 "video_file", "picture_file")
+                 "video_file", "picture_file",
+                 # 22 December 2026: its frames as one exact video
+                 "frames_file")
 
 
 def _stamp(wall: float) -> str:
@@ -1823,6 +1825,9 @@ class WindowJob:
         #: whether its frames are thermal (None: not known yet)
         self.thermal: Optional[bool] = None
         self.video: Any = None
+        #: its frames, exactly, as one lossless 16-bit video (22 December
+        #: 2026, Andy: "single frames take up way more space than a video")
+        self.exact: Any = None
         self.palette = ""
 
     def _thermal(self) -> Any:
@@ -1842,11 +1847,15 @@ class WindowJob:
             return
         try:
             if self.video is None:
-                self.video = self._thermal().ThermalVideo(
-                    folder / VIDEO_FILE)
+                thermal = self._thermal()
+                self.video = thermal.ThermalVideo(folder / VIDEO_FILE)
+                if self.gate.settings.save_frames:
+                    self.exact = thermal.LosslessVideo(folder / FRAMES_FILE)
                 view = meta.get("thermal_view") or ("",)
                 self.palette = str(view[0])
             self.video.add(held.frame.image, meta, held.t)
+            if self.exact is not None:
+                self.exact.add(held.frame.image, meta, held.t)
         except Exception as exc:                          # noqa: BLE001
             self.thermal = False
             if len(self.notes) < 5:
@@ -1878,7 +1887,7 @@ class WindowJob:
                 self.stacker.want_sum = True    # for its summed picture
             if s.save_max or s.save_sum or self.thermal:
                 self.stacker.add(image)
-            if s.save_frames and folder is not None:
+            if s.save_frames and folder is not None and not self.thermal:
                 name = (f"frame_{index}.png" if index != "" else
                         f"frame_n{self.seen:05d}.png")
                 try:
@@ -1899,6 +1908,19 @@ class WindowJob:
         """An Optris window's video closed, and its summed picture in colour
         saved (picture.png in the window's folder and, ticked,
         <run>_recording_NNNN.png beside the camera's own frames)."""
+        exact, self.exact = self.exact, None
+        if exact is not None:
+            try:
+                self.frames_saved = row["frames_saved"] = exact.close()
+                if self.frames_saved:
+                    row["frames_file"] = FRAMES_FILE
+                if exact.error:
+                    notes.append(f"frames video: {exact.error}")
+                elif exact.skipped:
+                    notes.append(f"frames video: {exact.skipped} frames "
+                                 f"left out")
+            except Exception as exc:                      # noqa: BLE001
+                notes.append(f"frames video: {type(exc).__name__}: {exc}")
         video, self.video = self.video, None
         if video is not None:
             try:
@@ -1976,9 +1998,12 @@ class WindowJob:
         return row
 
 
-#: An Optris window's files (21 December 2026).
+#: An Optris window's files (21 December 2026): the video to watch, its
+#: summed picture, and (22 December) its frames, exactly, as one lossless
+#: 16-bit video in place of a PNG per frame.
 VIDEO_FILE = "video.mp4"
 PICTURE_FILE = "picture.png"
+FRAMES_FILE = "frames.mkv"
 
 
 def free_name(folder: Path, stem: str, suffix: str) -> Path:

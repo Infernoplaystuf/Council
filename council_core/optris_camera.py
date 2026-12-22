@@ -31,6 +31,7 @@ No Qt, no pickle. numpy, and the SDK only inside import_sdk().
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -220,12 +221,11 @@ def _even(picture: Any) -> Any:
     return picture[:h - (h % 2) or h, :w - (w % 2) or w]
 
 
-class ThermalVideo:
-    """An Optris recording as an MP4 (`path`), each frame in colour as the
-    live view shows it (the frame's own palette and scale). The first
-    RATE_FRAMES frames are held to measure the frame rate (from `t`, in
-    seconds), then written; the rest go straight in. Needs OpenCV
-    (requirements.txt)."""
+class _HeldVideo:
+    """A video written frame by frame. The first RATE_FRAMES frames are
+    held to measure the frame rate (from `t`, in seconds), then written;
+    the rest go straight in. A frame of another size than the first is
+    left out (counted in `skipped`). Needs OpenCV (requirements.txt)."""
 
     def __init__(self, path: Any) -> None:
         self.path = str(path)
@@ -238,15 +238,23 @@ class ThermalVideo:
         self.fps = 0.0
         self.error = ""
 
+    # -- what a kind of video makes of a frame, and how it is opened --------
+    def _picture(self, codes: Any, meta: Optional[Mapping[str, Any]]) -> Any:
+        raise NotImplementedError
+
+    def _open_writer(self, width: int, height: int, fps: float) -> Any:
+        raise NotImplementedError
+
+    def _put(self, writer: Any, picture: Any) -> None:
+        writer.write(picture)
+
+    # -- writing --------------------------------------------------------------
     def add(self, codes: Any, meta: Optional[Mapping[str, Any]],
             t: float) -> None:
-        view = (meta or {}).get(VIEW_KEY)
-        if not isinstance(view, (tuple, list)) or len(view) != 3:
+        picture = self._picture(codes, meta)
+        if picture is None:
             self.skipped += 1
             return
-        palette, lo_code, hi_code = view
-        picture = _even(colour(codes, str(palette), int(lo_code),
-                               int(hi_code)))
         if self._writer is None:
             self._held.append(picture)
             self._times.append(float(t))
@@ -256,18 +264,19 @@ class ThermalVideo:
         self._write(picture)
 
     def _open(self) -> None:
-        import cv2
-
         held, self._held = self._held, []
         if not held:
             return
         self.fps = _fps(self._times)
         h, w = held[0].shape[:2]
         self._size = (w, h)
-        writer = cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"),
-                                 self.fps, (w, h))
-        if not writer.isOpened():
-            self.error = f"OpenCV could not open {self.path} for writing"
+        try:
+            writer = self._open_writer(w, h, self.fps)
+        except Exception as exc:                          # noqa: BLE001
+            writer, self.error = None, f"{type(exc).__name__}: {exc}"
+        if writer is None or not writer.isOpened():
+            self.error = self.error or (f"OpenCV could not open "
+                                        f"{self.path} for writing")
             self.skipped += len(held)
             self._writer = False
             return
@@ -282,9 +291,7 @@ class ThermalVideo:
         if (picture.shape[1], picture.shape[0]) != self._size:
             self.skipped += 1          # another size: a video has one
             return
-        import cv2
-
-        self._writer.write(cv2.cvtColor(picture, cv2.COLOR_RGB2BGR))
+        self._put(self._writer, picture)
         self.frames += 1
 
     def close(self) -> int:
@@ -295,6 +302,160 @@ class ThermalVideo:
         if writer:
             writer.release()
         return self.frames
+
+
+class ThermalVideo(_HeldVideo):
+    """An Optris recording as an MP4 to watch (`path`), each frame in
+    colour as the live view shows it (the frame's own palette and scale).
+    Small, but the temperatures are gone: LosslessVideo keeps them."""
+
+    def _picture(self, codes: Any, meta: Optional[Mapping[str, Any]]) -> Any:
+        view = (meta or {}).get(VIEW_KEY)
+        if not isinstance(view, (tuple, list)) or len(view) != 3:
+            return None
+        palette, lo_code, hi_code = view
+        return _even(colour(codes, str(palette), int(lo_code),
+                            int(hi_code)))
+
+    def _open_writer(self, width: int, height: int, fps: float) -> Any:
+        import cv2
+
+        return cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"),
+                               fps, (width, height))
+
+    def _put(self, writer: Any, picture: Any) -> None:
+        import cv2
+
+        writer.write(cv2.cvtColor(picture, cv2.COLOR_RGB2BGR))
+
+
+#: The exact video's codec and container: FFV1 (lossless) in Matroska,
+#: 16-bit grey, so every frame reads back code for code (read_codes).
+LOSSLESS_SUFFIX = ".mkv"
+
+
+class LosslessVideo(_HeldVideo):
+    """Optris frames as a lossless 16-bit video (`path`, .mkv): FFV1, grey,
+    every code kept exactly (°C = code / 10 - 100, code 0 no reading), in
+    one file about half the size of the same frames as 16-bit PNGs.
+    read_codes() gives the frames back."""
+
+    def _picture(self, codes: Any, meta: Optional[Mapping[str, Any]]) -> Any:
+        data = np.asarray(codes)
+        if data.dtype != np.uint16 or data.ndim != 2:
+            return None
+        return np.ascontiguousarray(data)
+
+    def _open_writer(self, width: int, height: int, fps: float) -> Any:
+        import cv2
+
+        return cv2.VideoWriter(
+            self.path, cv2.CAP_FFMPEG, cv2.VideoWriter_fourcc(*"FFV1"), fps,
+            (width, height), [cv2.VIDEOWRITER_PROP_DEPTH, cv2.CV_16U,
+                              cv2.VIDEOWRITER_PROP_IS_COLOR, 0])
+
+
+def read_codes(path: Any) -> Any:
+    """The frames of a LosslessVideo, one uint16 array at a time, exactly
+    as they were written."""
+    import cv2
+
+    cap = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG,
+                           [cv2.CAP_PROP_CONVERT_RGB, 0])
+    if not cap.isOpened():
+        raise OSError(f"cannot open {path} (an Optris .mkv from Typhon?)")
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                return
+            if frame.dtype != np.uint16:
+                raise ValueError(f"{path} is not a 16-bit video")
+            if frame.ndim == 3:
+                frame = frame[:, :, 0]
+            yield frame
+    finally:
+        cap.release()
+
+
+def video_frames(path: Any, out_dir: Any) -> int:
+    """A LosslessVideo's frames written out as 16-bit PNGs,
+    frame_000001.png ..., into `out_dir` (made; an existing file is never
+    written over). How many."""
+    import cv2
+
+    out = Path(str(out_dir))
+    out.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for n, codes in enumerate(read_codes(path), start=1):
+        target = out / f"frame_{n:06d}.png"
+        if target.exists():
+            raise FileExistsError(str(target))
+        ok, data = cv2.imencode(".png", codes)
+        if not ok:
+            raise OSError(f"frame {n} could not be made a PNG")
+        with open(target, "xb") as handle:
+            handle.write(data.tobytes())
+    return n
+
+
+class RunVideos:
+    """A run's Optris frames into videos on a thread of their own, so the
+    camera's grab thread only hands them over: `exact` a LosslessVideo
+    path (or None), `watch` a ThermalVideo path (or None). put() never
+    waits: past QUEUE_FRAMES frames waiting, a frame is left out and
+    counted (`dropped`)."""
+
+    QUEUE_FRAMES = 256
+
+    def __init__(self, exact: Any = None, watch: Any = None) -> None:
+        import queue
+        import threading
+
+        self.videos = [v for v in (
+            LosslessVideo(exact) if exact else None,
+            ThermalVideo(watch) if watch else None) if v is not None]
+        self.dropped = 0
+        self._queue: Any = queue.Queue(self.QUEUE_FRAMES)
+        self._full = queue.Full
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="optris-run-video")
+        self._thread.start()
+
+    def put(self, codes: Any, meta: Optional[Mapping[str, Any]],
+            t: float) -> None:
+        try:
+            self._queue.put_nowait((codes, meta, t))
+        except self._full:
+            self.dropped += 1
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                return
+            for video in self.videos:
+                try:
+                    video.add(*item)
+                except Exception as exc:                  # noqa: BLE001
+                    video.error = video.error or f"{type(exc).__name__}: {exc}"
+
+    def stop(self, timeout: float = 60.0) -> Dict[str, Any]:
+        """Every frame handed over written, the videos closed. What each
+        holds."""
+        self._queue.put(None)
+        self._thread.join(timeout)
+        out: Dict[str, Any] = {"frames_left_out_busy": self.dropped}
+        for video in self.videos:
+            kind = "exact" if isinstance(video, LosslessVideo) else "watch"
+            try:
+                frames = video.close()
+            except Exception as exc:                      # noqa: BLE001
+                frames, video.error = 0, f"{type(exc).__name__}: {exc}"
+            out[kind] = {"file": Path(video.path).name, "frames": frames,
+                         "fps": round(video.fps, 3),
+                         "left_out": video.skipped, "error": video.error}
+        return out
 
 
 def summed_picture(total: Any, frames: int,
@@ -318,3 +479,26 @@ def summed_picture(total: Any, frames: int,
     if hi_code <= lo_code:
         hi_code = lo_code + 1
     return colour(codes, palette, max(1, lo_code), hi_code)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """python -m council_core.optris_camera frames <video.mkv> [folder]:
+    an Optris run's exact video back to 16-bit PNG frames."""
+    import sys
+
+    args = list(sys.argv[1:] if argv is None else argv)
+    if len(args) < 2 or args[0] != "frames":
+        print("usage: python -m council_core.optris_camera frames "
+              "<run>_optris_video.mkv [output folder]")
+        return 2
+    source = Path(args[1])
+    target = Path(args[2]) if len(args) > 2 else \
+        source.with_name(source.stem + "_frames")
+    n = video_frames(source, target)
+    print(f"{n} frames written to {target} (16-bit codes: degC = code / 10 "
+          f"- 100)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

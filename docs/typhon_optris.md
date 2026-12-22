@@ -46,14 +46,24 @@ standard PIF.
 |---|---|
 | Live view | In colour. The **Palette** (Iron, Rainbow, Grey, Hot) and **Colour scale** (Auto: each frame's coldest to hottest pixel, or Fixed: Scale low to Scale high) only change what you see. |
 | Saved pictures | 16-bit PNGs of **temperatures**: `°C = value / 10 - 100`, to 0.1 °C (from -99.9 to 6453.5 °C). 0 means the camera could not measure that pixel. The review slider shows them in grey. `council_core.optris_camera.decode()` turns a picture back into °C. |
+| `<run>_optris_video.mkv` | **Every frame of the run in one file, exactly** (Andy, 22 December 2026: "single frames take up way more space than a video"; keep as much data as possible). A lossless 16-bit video (FFV1 in Matroska): each frame reads back code for code, `°C = value / 10 - 100`. About half the size of the same frames as 16-bit PNGs on a real, noisy scene (640x480: 2.0 MB against 3.8 MB for 20 frames at 0.1 °C noise, 4.0 against 5.9 MB at 0.8 °C). `council_core.optris_camera.read_codes(path)` gives the frames back one at a time; `python -m council_core.optris_camera frames <file> [folder]` writes them out as 16-bit PNGs (never over a file). Written on a thread of its own; if it falls 256 frames behind, a frame is left out and counted in the end record (`frames_left_out_busy`). |
+| `<run>_optris_video.mp4` | The run in colour to **watch** (the live view's palette and scale per frame; the frame rate measured from the first 10 frames). Small, but the temperatures are gone: use the `.mkv` for numbers. |
 | `<run>_optris_log.csv` | One row per frame the camera sent while the run recorded: Typhon's frame number, the camera's time (µs), the SDK's frame number, `reliable` (0 during the camera's start-up calibration, about the first 20 s), `flag_open` (0 while the shutter flag is shut), min / max / mean °C, and the PIF inputs ("PIF DI1 high, PIF DI2 low"). |
-| Settings | **Operation mode** (temperature range, picture size and frame rate, as the camera offers them together; changed only while stopped), **Emissivity**, the frame rate (read only), the PIF's kind and its inputs now (read only). |
+| Settings | **Save a run as** (Exact video (.mkv) + one to watch (.mp4), the default; Exact video only; Off), **Operation mode** (temperature range, picture size and frame rate, as the camera offers them together; changed only while stopped), **Emissivity**, the frame rate (read only), the PIF's kind and its inputs now (read only). |
 | Camera record | The model, serial, operation mode, emissivity, frame rate, SDK version, the PIF and how to read the 16-bit values. |
 | Area (crop) | Cut by Typhon from the whole picture, while stopped. Downsample averages as for any camera. |
 
 An Optris camera can't be triggered frame by frame, because its frames run
 free. Use **Continuous**, or **Triggered: snapshot** from Software or the
 Timer. An exact run is refused, with the reason.
+
+**Only the video, no PNG per frame.** The run's videos hold every frame
+the camera sends while the run records, whatever the capture mode.
+Typhon's own saving still writes a PNG per frame in **Continuous**
+(Typhon's core is not changed for a plugin). To keep just the videos, set
+the Optris to **Triggered: snapshot** from **Software** and don't press
+Capture now: Typhon then saves no frame files, and the videos and the log
+still hold the whole run.
 
 ## The PIF inputs: the RTC card's signal
 
@@ -98,10 +108,13 @@ still cannot part 2 ms from 4 ms reliably.
   `hardware_trigger` facet, not confirmed as a capability) and their
   watcher.
 - `council_core/optris_camera.py`: the 16-bit codes, the palettes, the view
-  stage and the SDK import (numpy and the SDK, which the plugin's folder
+  stage, the videos (`LosslessVideo` for the exact .mkv, `ThermalVideo`
+  for the .mp4, `RunVideos` writing both on their own thread, `read_codes`
+  and `video_frames` back to frames) and the SDK import (numpy and the SDK, which the plugin's folder
   may not import).
 - Tests: `tests/test_typhon_plugins_optris.py` (the SDK's simulated camera
-  and PIF), and the camera contract's case `optris-sdk-simulated`
+  and PIF; the exact video reading back every code, smaller than PNGs of a
+  noisy scene), and the camera contract's case `optris-sdk-simulated`
   (`tests/contracts/test_camera_plugins.py`).
 
 Not tried on a real Optris camera yet.

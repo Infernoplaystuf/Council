@@ -350,6 +350,13 @@ def test_captures_and_recordings_go_to_their_own_cameras(tmp_path):
         assert table[0]["video_file"] == "video.mp4"
         assert table[0]["picture_file"] == "picture.png"
         assert table[0]["between_got"] == "30"
+        # its frames, exactly, as one lossless video, not a PNG each
+        assert not [p for p in optris.iterdir()
+                    if p.name.startswith("frame_")]
+        assert table[0]["frames_file"] == core.FRAMES_FILE
+        assert table[0]["frames_saved"] == "30"
+        exact = list(oc.read_codes(optris / core.FRAMES_FILE))
+        assert len(exact) == 30 and exact[0].dtype == np.uint16
         pulses = rows(picked["cam1"] / core.PULSES_CSV)
         assert [r["taken_as"] for r in pulses] == [
             "Arm capture", "", "Arm record", "", ""]

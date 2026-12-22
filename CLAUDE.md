@@ -354,8 +354,10 @@ same list.
   2026, optional: Optris's `optris-sdk` from PyPI; temperatures saved as
   16-bit codes, °C = code / 10 - 100, shown in colour by a view stage;
   `<run>_optris_log.csv`; the PIF's digital inputs as camera lines
-  PIF DI1 … for Buffer and pick, the RTC card's one wire; numpy and the SDK
-  in `council_core/optris_camera.py`): `docs/typhon_optris.md`.
+  PIF DI1 … for Buffer and pick, the RTC card's one wire; since 22 December
+  each run as `<run>_optris_video.mkv`, lossless 16-bit FFV1, plus an .mp4 to
+  watch, and Buffer and pick's Optris windows as `frames.mkv`; numpy and the
+  SDK in `council_core/optris_camera.py`): `docs/typhon_optris.md`.
 - The CXP pulse layers plugin (`typhon_plugins/cxp_layers/`: Andy's
   `cxp_db15_io_exemplar.py` script; pulses into a Basler CXP frame
   grabber's DB15 I/O, counted by the grabber's TriggerInStatisticsPulseCount,
