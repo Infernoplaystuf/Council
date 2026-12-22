@@ -37,7 +37,9 @@ from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
 
 from collections import deque
 
-from council_core import frame_memory
+from typhon_plugin_api import builtin as _builtin
+
+frame_memory = _builtin.frame_memory()
 
 # ======================================================================
 # Settings

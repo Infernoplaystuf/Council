@@ -181,6 +181,15 @@ def optris() -> Any:
     return importlib.import_module("council_core.optris_camera")
 
 
+def frame_memory() -> Any:
+    """council_core.frame_memory: one RAM ceiling every plugin's frame
+    buffers share (claim, limit, lowered, release; 22 December 2026,
+    six cameras for six hours)."""
+    import importlib
+
+    return importlib.import_module("council_core.frame_memory")
+
+
 def layer_defects() -> Any:
     """council_core.layer_defects: typhon.layer_defects' classes, masks,
     links, plate warps and results (numpy, scipy, Pillow)."""

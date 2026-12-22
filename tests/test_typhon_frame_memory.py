@@ -27,7 +27,13 @@ class Owner:
 
 
 @pytest.fixture
-def ceiling():
+def ceiling(monkeypatch):
+    """A 10 GB ceiling, and no claims but this test's own (gates other
+    tests in the same process left open stay out of it)."""
+    import weakref
+
+    monkeypatch.setattr(fm, "_claims", weakref.WeakKeyDictionary())
+    monkeypatch.setattr(fm, "_told", weakref.WeakSet())
     fm.set_ceiling(10 * GB)
     yield
     fm.set_ceiling(None)

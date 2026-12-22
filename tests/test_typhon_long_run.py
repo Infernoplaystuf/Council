@@ -16,11 +16,9 @@ types of cameras recording").
 from __future__ import annotations
 
 import csv
-import os
 import sys
 import threading
 import time
-import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -74,16 +72,15 @@ def test_saved_paths_keep_names_that_are_not_numbered_alike(tmp_path):
 def test_a_million_saved_files_cost_a_few_megabytes(tmp_path):
     saved = capture.SavedPaths()
     folder = tmp_path / "20261222_120000" / "cam1"
-    tracemalloc.start()
-    try:
-        before = tracemalloc.get_traced_memory()[0]
-        for i in range(1, 200_001):
-            saved.append(folder / f"20261222_120000_frame_{i:06d}.png")
-        grew = tracemalloc.get_traced_memory()[0] - before
-    finally:
-        tracemalloc.stop()
-    # A Path a frame was ~640 bytes (128 MB for these); a number is 8.
-    assert grew < 4 * 1024 * 1024, grew
+    for i in range(1, 200_001):
+        saved.append(folder / f"20261222_120000_frame_{i:06d}.png")
+    # A Path a frame was ~640 bytes (128 MB for these); here it is one
+    # 8-byte number a frame, and nothing kept whole. Counted from what it
+    # holds, not by tracing allocations: other tests' threads in the same
+    # process allocate meanwhile.
+    held = sys.getsizeof(saved._numbers) + sys.getsizeof(saved._odd)
+    assert held < 4 * 1024 * 1024, held
+    assert not saved._odd
     assert saved[-1].name == "20261222_120000_frame_200000.png"
 
 

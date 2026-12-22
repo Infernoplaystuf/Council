@@ -81,7 +81,9 @@ from pathlib import Path
 from typing import (Any, Callable, Deque, Dict, List, Mapping, Optional,
                     Tuple)
 
-from council_core import frame_memory
+from typhon_plugin_api import builtin as _builtin
+
+frame_memory = _builtin.frame_memory()
 
 from ..buffer_pick import core as files
 from . import timing
