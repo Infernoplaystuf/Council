@@ -5,6 +5,9 @@ with each pixel format, and what pylon keeps when the app falls behind.
 Skipped where pypylon is not installed (it is on this machine in the `pylon`
 env). Nothing here is hardware: the emulator stands in for a camera.
 """
+# It asserts how long things take: tests/run_all.py runs it by itself,
+# after the other files, so a loaded CI runner does not fail it.
+# run_all: alone
 from __future__ import annotations
 
 import os
@@ -918,7 +921,10 @@ def _run(folder, run):
 
     triggers = folder / f"{run}{tg.TRIGGERS_SUFFIX}"
     return {"frames": _csv_rows(folder / f"{run}_frames.csv"),
-            "triggers": _csv_rows(triggers) if triggers.exists() else None,
+            # In trigger order: a row is written when its trigger settles,
+            # and an "ok" waits for its save (test_basler_trigger.run_files).
+            "triggers": (sorted(_csv_rows(triggers), key=lambda r: int(r["trigger"]))
+                         if triggers.exists() else None),
             "end": json.loads((folder / f"{run}_run_end.json").read_text(
                 encoding="utf-8")),
             "record": json.loads((folder / f"{run}_camera.json").read_text(
@@ -1053,7 +1059,11 @@ def test_stop_in_a_long_burst_on_the_emulator_ends_it_at_once(armed_emulator,
     began = time.perf_counter()
     said = fc.stop()["summary"]
     took = time.perf_counter() - began
-    assert took < 1.0, took
+    # Before the fix Stop took 6.57 s and ~176 frames were saved after it.
+    # The frame count below is what proves the burst ended at Stop; the
+    # time only has to stay far below 6.57 s. It was < 1.0 s, which a
+    # loaded Windows runner missed by 0.13 s (PR #118).
+    assert took < 2.5, took
     run = _run(tmp_path, out["run"])
     saved = len(run["frames"])
     assert 5 <= saved < 30, saved

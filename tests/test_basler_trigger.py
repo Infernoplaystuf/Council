@@ -13,6 +13,9 @@ camera is still busy is IGNORED with no error; a counter counts every edge
 on its line, busy or not; binning in Average or Sum, with WidthMax in
 binned pixels. It is not hardware: nothing here claims a camera was on.
 """
+# It asserts how long things take: tests/run_all.py runs it by itself,
+# after the other files, so a loaded CI runner does not fail it.
+# run_all: alone
 from __future__ import annotations
 
 import csv
@@ -518,7 +521,12 @@ def run_files(folder, run):
     assert wait_for(end.exists), f"no end record: {end}"
     triggers = folder / f"{run}{tg.TRIGGERS_SUFFIX}"
     return {"frames": rows_of(folder / f"{run}_frames.csv"),
-            "triggers": rows_of(triggers) if triggers.exists() else None,
+            # In trigger order. The CSV gets a trigger's row when it is
+            # settled, and an "ok" waits for its frame to be SAVED: on a slow
+            # runner a failed grab after it (nothing to save) was written
+            # first, ['failed grab', 'ok', 'ok'] (Windows CI, PR #118).
+            "triggers": (sorted(rows_of(triggers), key=lambda r: int(r["trigger"]))
+                         if triggers.exists() else None),
             "end": json.loads(end.read_text(encoding="utf-8")),
             "record": json.loads((folder / f"{run}_camera.json").read_text(
                 encoding="utf-8"))}

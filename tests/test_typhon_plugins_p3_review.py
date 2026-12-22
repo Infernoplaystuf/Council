@@ -45,6 +45,9 @@ which pin what was already right.
 
 Offscreen throughout, temporary folders and plugin homes only.
 """
+# It asserts how long things take: tests/run_all.py runs it by itself,
+# after the other files, so a loaded CI runner does not fail it.
+# run_all: alone
 from __future__ import annotations
 
 import json
@@ -363,6 +366,12 @@ def test_a_hung_on_run_started_holds_start_no_longer_than_its_limit(
     run, claim = capture.claim_run(out, "run")
     claim.close()
     active = host.begin_run(run, {"cam1": out})
+    # Every run-hook plugin loaded first, as a second Start finds them: the
+    # time below is then the hung hook's bound, not the import of nine
+    # plugins, which Windows CI took seconds over while other files ran
+    # (PR #118: 3.4 s; Linux 0.6 s).
+    for pid, camera in host._run_plugins(active):
+        host.instance(pid, camera)
     times = _timed(host, monkeypatch)
     began = time.monotonic()
     notes = host.run_started(active)
