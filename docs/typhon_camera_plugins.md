@@ -1081,7 +1081,8 @@ saving them again. Buffer and pick and the NIR trigger helper have it
   start; give every queue a limit and count what it drops; and never block
   forever in a Stop (`put` and `join` with a timeout). A plugin that holds
   frames in RAM (a ring buffer, frames waiting for a saver) says how much
-  through `council_core.frame_memory`: `claim(self, bytes)` when it starts,
+  through `builtin.frame_memory()` (`from typhon_plugin_api import
+  builtin`; it is `council_core.frame_memory`): `claim(self, bytes)` when it starts,
   `limit(self, bytes)` before keeping a frame, `release(self)` when the run
   ends. Every buffer of every camera then shares one ceiling (60 % of RAM
   less the core's save queue; `TYPHON_PLUGIN_RAM_GB`), as Buffer and pick,
