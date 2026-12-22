@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "typhon.setups",
+  "short": "setups",
+  "name": "Setups",
+  "version": "0.1.0",
+  "api": "1.3",
+  "kind": "feature",
+  "scope": "rig",
+  "entry": "plugin:SetupsPlugin",
+  "needs": [],
+  "python": [],
+  "contributes": [
+    "panel",
+    "setups"
+  ],
+  "files": [],
+  "network": "none"
+}

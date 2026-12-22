@@ -52,6 +52,7 @@ KNOWN: Dict[str, Tuple[str, str, str]] = {
     "typhon.cxp_layers": ("Triggers", "layers", "CXP pulse layer saves"),
     "typhon.buffer_pick": ("Capture", "buffer", "max + sum frames"),
     "typhon.nir_link": ("Triggers", "trig", "linked NIR windows"),
+    "typhon.setups": ("Capture", "sliders", "one-click set-ups"),
     "typhon.evk_layers": ("Capture", "layers", ".raw + MP4 per layer"),
     "typhon.crop": ("Capture", "crop", "cropped export"),
     "typhon.homography": ("Correct", "warp", "corrected view"),

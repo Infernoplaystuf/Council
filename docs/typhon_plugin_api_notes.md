@@ -49,6 +49,23 @@
 > runs the script with no camera and a snapshot run from its source.
 > `has("kit.trigger_script")`. No core change. The guide is section 11.2.
 >
+> **1.3 (22 December 2026): set-ups.** A feature plugin whose manifest
+> contributes `"setups"` (a new contribution, shown in the review before
+> approval) gets four context calls: `camera_values(camera, keys)` and
+> `apply_camera_values(camera, values)` (the window's
+> `host.camera_values_fn` / `apply_camera_fn`, set by `frame_camera.
+> _plugin_host`: `_setup_camera_values` reads the slot's
+> `device.settings()`; `_setup_apply_camera` makes the slot active, calls
+> `apply_camera_settings` — the settings window's Apply — waits for a
+> stream restart up to `SETUP_WAIT_SECONDS`, and shows the slot that was
+> shown), and `plugin_settings(id)` / `set_plugin_settings(id, values,
+> switch_on)` (the host's `save_settings` for that plugin, `switch_on`
+> first with the strip refreshed through `host.plugins_changed_fn`, then
+> each running instance's optional `settings_changed(values)` hook,
+> guarded). Every write is refused while a run is open. The first user is
+> the built-in Setups plugin (`typhon_plugins/setups/`,
+> `docs/typhon_setups.md`). The guide is section 11.3.
+>
 > The notes below are the record of 0.1 to 0.3 as they were written; where
 > they say "never loaded before stage P5" or "0.x", P5 has since happened.
 

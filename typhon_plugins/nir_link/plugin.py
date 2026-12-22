@@ -33,7 +33,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Mapping, Optional
 
 import typhon_plugin_api as api
 
@@ -73,6 +73,8 @@ class NirLinkPlugin:
         self.active = False
         self.last_said = ""
         self._tick_stop = threading.Event()
+        #: Its windows' panels, told of settings a set-up changed.
+        self._panels: List[Any] = []
         self._ticker: Optional[threading.Thread] = None
 
     # -- life ---------------------------------------------------------------
@@ -103,6 +105,16 @@ class NirLinkPlugin:
         except Exception as exc:                          # noqa: BLE001
             return str(exc)
         return ""
+
+    def settings_changed(self, values: Mapping[str, Any]) -> None:
+        """Its settings, changed in the project by a set-up (plugin API
+        1.3): used from the next run, and shown in its window."""
+        self.settings = core.NirSettings.from_values(dict(values))
+        for panel in list(self._panels):
+            try:
+                panel.show_settings(self.settings)
+            except RuntimeError:                  # its window was closed
+                self._panels.remove(panel)
 
     def frame_cameras(self) -> List[str]:
         """The rig's frame camera slots now (cam1, cam2 ...). Event cameras
@@ -378,4 +390,6 @@ class NirLinkPlugin:
 
     def panel(self, parent: Any = None) -> Any:
         from .panel import NirLinkPanel
-        return NirLinkPanel(self, parent)
+        made = NirLinkPanel(self, parent)
+        self._panels.append(made)
+        return made

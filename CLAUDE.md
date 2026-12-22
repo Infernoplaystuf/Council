@@ -358,6 +358,14 @@ same list.
   each run as `<run>_optris_video.mkv`, lossless 16-bit FFV1, plus an .mp4 to
   watch, and Buffer and pick's Optris windows as `frames.mkv`; numpy and the
   SDK in `council_core/optris_camera.py`): `docs/typhon_optris.md`.
+- The Setups plugin (`typhon_plugins/setups/`, 22 December 2026,
+  optional: pick a set-up, see every change, Apply fills camera and plugin
+  settings and switches plugins on, Undo, Save current as setup; starters
+  "Optris: record video", "NIR: sum + max between triggers", "RTC arm
+  codes: Optris + NIR") and plugin API 1.3 (the "setups" contribution:
+  `camera_values`, `apply_camera_values`, `plugin_settings`,
+  `set_plugin_settings`, the `settings_changed` hook):
+  `docs/typhon_setups.md`, guide section 11.3.
 - The CXP pulse layers plugin (`typhon_plugins/cxp_layers/`: Andy's
   `cxp_db15_io_exemplar.py` script; pulses into a Basler CXP frame
   grabber's DB15 I/O, counted by the grabber's TriggerInStatisticsPulseCount,

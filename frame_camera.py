@@ -661,7 +661,78 @@ def _plugin_host() -> Any:
     have = host.project_dir
     if have is None or Path(have).resolve() != project.resolve():
         host.open_project(project)
+    if host.camera_values_fn is None:
+        # Set-ups (plugin API 1.3): a plugin contributing "setups" reads
+        # and applies camera settings through the window's own Apply.
+        host.camera_values_fn = _setup_camera_values
+        host.apply_camera_fn = _setup_apply_camera
     return host
+
+
+#: How long a set-up waits for a camera whose stream must restart for a
+#: change (the settings window's Apply answers later; a set-up applies
+#: camera after camera, so it waits for each).
+SETUP_WAIT_SECONDS = 20.0
+
+
+def _setup_slot(camera: str) -> Any:
+    try:
+        slot = _RIG.slot(str(camera))
+    except Exception as exc:                              # noqa: BLE001
+        raise RuntimeError(f"there is no camera slot {camera!r}") from exc
+    if slot.device is None:
+        raise RuntimeError(f"{slot.name} has no camera open")
+    return slot
+
+
+def _setup_camera_values(camera: str, keys: Optional[List[str]] = None
+                         ) -> Dict[str, Any]:
+    """Camera slot `camera`'s settings now, key: value (only `keys` when
+    given) — what a set-up plugin reads (plugin API 1.3)."""
+    slot = _setup_slot(camera)
+    try:
+        described = slot.device.settings()
+    except Exception as exc:                              # noqa: BLE001
+        raise RuntimeError(f"{slot.name} did not describe its settings: "
+                           f"{_said(exc)}") from exc
+    wanted = set(keys) if keys is not None else None
+    return {s.key: s.value for s in described
+            if wanted is None or s.key in wanted}
+
+
+def _setup_apply_camera(camera: str, values: Dict[str, Any]) -> str:
+    """`values` written to camera slot `camera` as the settings window's
+    Apply writes a set (apply_camera_settings), for a set-up plugin (API
+    1.3). The slot is made active for the write and the one shown before
+    is shown again; a change that restarts the stream is waited for.
+    Refused while any camera captures."""
+    if _rig_capturing() or any(getattr(s, "capturing", False)
+                               for s in _RIG.connected()):
+        raise RuntimeError("stop the capture first: a set-up changes no "
+                           "camera during a run")
+    slot = _setup_slot(camera)
+    shown = _RIG.active
+    if slot is not shown and _LIVE.job is not None:
+        raise RuntimeError(f"{shown.name} is busy with a change — wait for "
+                           f"it, then try again")
+    if slot is not shown:
+        _RIG.select(slot.name)
+    try:
+        out = apply_camera_settings(dict(values))
+        job = _LIVE.job
+        if out.get("pending") and job is not None:
+            if not job.done.wait(SETUP_WAIT_SECONDS):
+                raise RuntimeError(
+                    f"{slot.name} is still restarting its stream after "
+                    f"{SETUP_WAIT_SECONDS:g} s; the result will show later")
+            out = _finish_job(job, raise_errors=True)
+    finally:
+        if slot is not shown and _LIVE.job is None:
+            _RIG.select(shown.name)
+    said = str(out.get("summary") or "")
+    if not out.get("ok", True):
+        raise RuntimeError(said or f"{slot.name} did not take the settings")
+    return said
 
 
 def _in_use(rows: List[str], infos: List[Any]) -> List[str]:
@@ -3572,6 +3643,8 @@ def _attach_plugin_screen(app: Any, reviewer: Any, folder: str,
     strip = PluginStrip(app, host, toolbar, say=say, title=title)
     _SCREEN["strip"] = strip
     app._plugin_strip = strip
+    # A set-up switched a plugin on (API 1.3): its button shows now.
+    host.plugins_changed_fn = strip.refresh
 
 
 def _run_frames(current: Optional[Path]) -> List[Path]:

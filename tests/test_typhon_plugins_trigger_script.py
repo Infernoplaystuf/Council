@@ -309,7 +309,9 @@ def test_the_command_line_tests_a_script(tmp_path, capsys):
 
 def test_the_kit_is_named_by_has():
     import typhon_plugin_api as api
-    assert api.has("kit.trigger_script") and api.API_VERSION == "1.2"
+    # 1.2 added the kit; a later 1.x keeps it.
+    major, minor = (int(p) for p in api.API_VERSION.split("."))
+    assert api.has("kit.trigger_script") and (major, minor) >= (1, 2)
 
 
 def test_the_frame_tap_hands_frames_to_watchers():

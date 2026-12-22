@@ -221,6 +221,29 @@ class NirLinkPanel(QWidget):
                 "pad_after": self.pad_after_box.value(),
                 "memory_gb": self.memory_box.value()}
 
+    def show_settings(self, s: Any) -> None:
+        """Show settings `s` (a NirSettings) changed from outside the
+        window — by a set-up — without saving them again."""
+        was, self._loading = self._loading, True
+        try:
+            self.enabled_box.setChecked(s.enabled)
+            links = s.link_list()
+            for r, (nir, start, stop, _w) in enumerate(self.rows):
+                link = links[r] if r < len(links) else None
+                nir.setEditText(link.nir if link else "")
+                start.setEditText(link.start if link else "")
+                stop.setEditText(link.stop if link else "")
+            self.frames_box.setChecked(s.save_frames)
+            self.max_box.setChecked(s.save_max)
+            self.sum_box.setChecked(s.save_sum)
+            self.unit_box.setCurrentText(s.unit)
+            self.pad_before_box.setValue(s.pad_before)
+            self.pad_after_box.setValue(s.pad_after)
+            self.memory_box.setValue(s.memory_gb)
+        finally:
+            self._loading = was
+        self._show_words()
+
     def _edited(self, *_: Any) -> None:
         if self._loading:
             return

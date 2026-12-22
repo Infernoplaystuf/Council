@@ -62,8 +62,9 @@ MAX_MANIFEST_BYTES = 64 * 1024
 #: (9 November 2026): from now on an addition raises the minor number and a
 #: removal or change raises the major (design 3.2). 1.1 (11 December 2026):
 #: the post-processing kit, typhon_plugin_api.postprocess. 1.2 (15 December
-#: 2026): the trigger-script kit, typhon_plugin_api.trigger_script.
-API_VERSION = "1.2"
+#: 2026): the trigger-script kit, typhon_plugin_api.trigger_script. 1.3 (22
+#: December 2026): set-ups (contributes "setups").
+API_VERSION = "1.3"
 
 #: Ids: reverse-domain, lower case, at least one dot ("acme.thermal").
 ID_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$")
@@ -103,9 +104,12 @@ NETWORK = ("none", "camera-link", "internet")
 #: "<id>/<key>" (design 3.9) — asked with preset_values, given back with
 #: apply_preset_values. "datasets" (P4, 2 November 2026): the plugin
 #: takes a dataset sent from the Datasets window (take_dataset).
+#: "setups" (API 1.3, 22 December 2026): the plugin may read and apply
+#: camera settings and read and change other plugins' settings
+#: (PluginContext.camera_values ... set_plugin_settings).
 CONTRIBUTIONS = ("panel", "toolbar", "status", "run_hooks", "analyse",
                  "review_source", "setup", "overlay", "record_gate",
-                 "frame_stage", "presets", "datasets")
+                 "frame_stage", "presets", "datasets", "setups")
 #: Inside the data-safety rules: built-in plugins only (design 3.11).
 BUILTIN_ONLY = frozenset({"record_gate", "frame_stage"})
 #: Camera plugins only: how the slider shows one of its run files; and a

@@ -192,6 +192,7 @@ BUILTIN_PLUGINS: Tuple[Tuple[str, str], ...] = (
     ("typhon.cxp_layers", "cxp_layers"),
     ("typhon.nir_link", "nir_link"),
     ("typhon.optris", "optris"),
+    ("typhon.setups", "setups"),
 )
 #: Built-ins a new project does not run until ticked in Plugins… (a plugin
 #: home with no base set file): optional extras (Send trigger, 5 November
@@ -200,7 +201,7 @@ BUILTIN_PLUGINS: Tuple[Tuple[str, str], ...] = (
 #: layers, 14 December 2026; Basler homography, 14 December 2026; Layer
 #: defects, 15 December 2026; CXP pulse layers, 16 December 2026; NIR
 #: trigger helper, 17 December 2026; Optris thermal cameras, 21 December
-#: 2026). A base set written by the user lists what it
+#: 2026; Setups, 22 December 2026). A base set written by the user lists what it
 #: lists.
 OPTIONAL_BUILTINS: Tuple[str, ...] = ("typhon.send_trigger", "typhon.plc",
                                       "typhon.event_analysis",
@@ -211,7 +212,8 @@ OPTIONAL_BUILTINS: Tuple[str, ...] = ("typhon.send_trigger", "typhon.plc",
                                       "typhon.layer_defects",
                                       "typhon.cxp_layers",
                                       "typhon.nir_link",
-                                      "typhon.optris")
+                                      "typhon.optris",
+                                      "typhon.setups")
 
 
 def default_plugins(builtins: Sequence[Tuple[str, str]] = BUILTIN_PLUGINS
@@ -909,6 +911,15 @@ class PluginHost:
         #: Set by the window (P4): the folder the main window's slider
         #: shows (its Image folder), or None.
         self.image_folder_fn: Optional[Callable[[], Optional[Path]]] = None
+        #: Set by the window (set-ups, API 1.3): a camera's settings now
+        #: (camera, keys or None) -> {key: value}; write some (camera,
+        #: values) -> words; and what to do once a plugin was switched on
+        #: (the strip's refresh).
+        self.camera_values_fn: Optional[Callable[[str, Optional[List[str]]],
+                                                 Mapping[str, Any]]] = None
+        self.apply_camera_fn: Optional[Callable[[str, Mapping[str, Any]],
+                                                str]] = None
+        self.plugins_changed_fn: Optional[Callable[[], Any]] = None
         self.ui_thread = threading.main_thread().ident
         #: Runs from their name's reservation to their end record (stage
         #: P3; council_core.plugin_runs.ActiveRun), and each camera's own.
@@ -1121,6 +1132,10 @@ class PluginHost:
                                         if m.kind == "feature" else ""))
         if m.contributes:
             out.append("Attaches to: " + ", ".join(m.contributes))
+        if "setups" in m.contributes:
+            out.append("Set-ups: it may change your cameras' settings and "
+                       "other plugins' settings in this project, and "
+                       "switch other plugins on")
         if m.files:
             out.append("Run files it writes: " + ", ".join(m.files))
         out.append(f"Network: {m.network}" + {
@@ -3210,6 +3225,105 @@ class PluginHost:
         self.project = pl.switch_off(self.project_dir, pid)
         self._deactivate(lambda key: key[0] == pid)
 
+    # -- set-ups (API 1.3, 22 December 2026) ---------------------------------
+    def _may_set_up(self, pid: str) -> None:
+        """A plugin reaches cameras' and other plugins' settings only with
+        "setups" in its manifest's contributes (shown before approval)."""
+        m = self.manifest(pid)
+        if m is None or "setups" not in m.contributes:
+            raise PermissionError(
+                f"{self._name(pid)} may not change other settings: its "
+                f"plugin.json does not contribute \"setups\"")
+
+    def _run_open(self) -> bool:
+        with self._lock:
+            return any(r.open for r in self._runs)
+
+    def camera_values(self, pid: str, camera: str,
+                      keys: Optional[Sequence[str]] = None
+                      ) -> Dict[str, Any]:
+        """Camera `camera`'s settings now (the window's camera_values_fn),
+        for set-up plugin `pid`."""
+        self._may_set_up(pid)
+        fn = self.camera_values_fn
+        if fn is None:
+            raise RuntimeError("this window cannot read camera settings for "
+                               "a plugin")
+        return dict(fn(str(camera), list(keys) if keys is not None
+                       else None))
+
+    def apply_camera_values(self, pid: str, camera: str,
+                            values: Mapping[str, Any]) -> str:
+        """`values` written to camera `camera` by the window (its
+        apply_camera_fn: the settings window's Apply), for set-up plugin
+        `pid`; what happened, in words."""
+        self._may_set_up(pid)
+        clean = pl.check_settings(values, "the camera settings")
+        if self._run_open():
+            raise RuntimeError("stop the capture first: settings are not "
+                               "changed during a run")
+        fn = self.apply_camera_fn
+        if fn is None:
+            raise RuntimeError("this window cannot apply camera settings "
+                               "for a plugin")
+        return str(fn(str(camera), clean) or "")
+
+    def plugin_settings(self, pid: str, target: str) -> Dict[str, Any]:
+        """Plugin `target`'s settings in this project, for `pid`."""
+        self._may_set_up(pid)
+        if self.record(target) is None:
+            raise KeyError(f"there is no plugin {target!r} here")
+        return self.settings(target)
+
+    def set_plugin_settings(self, pid: str, target: str,
+                            values: Mapping[str, Any],
+                            switch_on: bool = True) -> str:
+        """Set-up plugin `pid` saves `values` as this project's settings of
+        plugin `target` (switched on first when asked and off); a running
+        `target` with a settings_changed hook is handed its settings."""
+        self._may_set_up(pid)
+        rec = self.record(target)
+        if rec is None:
+            raise KeyError(f"there is no plugin {target!r} here")
+        clean = pl.check_settings(values, f"{target}'s settings")
+        if self._run_open():
+            raise RuntimeError("stop the capture first: settings are not "
+                               "changed during a run")
+        words: List[str] = []
+        name = self._name(target)
+        if switch_on and self.state(target)[0] not in (ON, ACTIVE):
+            self.switch_on(target)
+            state, why = self.state(target)
+            words.append(f"{name} switched on" + (
+                f" ({why})" if state not in (ON, ACTIVE) and why else ""))
+            fn = self.plugins_changed_fn
+            if fn is not None:
+                try:
+                    fn()
+                except Exception:                         # noqa: BLE001
+                    pass
+        self.save_settings(target, clean)
+        n = len(clean)
+        words.append(f"{name}: {n} setting{'s' if n != 1 else ''} saved")
+        with self._lock:
+            running = [obj for key, obj in self._instances.items()
+                       if key[0] == target]
+        if running:
+            now = MappingProxyType(self.settings(target))
+            told = False
+            for made in running:
+                got = self._guard(target, "settings_changed",
+                                  _hook(made, "settings_changed"), (now,),
+                                  {}, None)
+                if got is not _NO_HOOK and target not in self.faults:
+                    told = True
+            if target in self.faults:
+                words.append(f"{name} could not take them and was switched "
+                             f"off — {self.faults[target].error}")
+            elif not told:
+                words.append(f"{name} uses them from Typhon's next start")
+        return "; ".join(words)
+
     # -- live frames ---------------------------------------------------------
     def feed(self, pid: str, on_frame: Optional[Callable[[Any], Any]] = None,
              camera: Optional[str] = None, budget_ms: Optional[float] = None,
@@ -3485,6 +3599,30 @@ class Context:
         setup = getattr(getattr(self._slot_for(camera), "device", None),
                         "capture", None)
         return replace(setup) if setup is not None else None
+
+    # -- set-ups (API 1.3) ---------------------------------------------------
+    def _closed(self) -> None:
+        why = self._off()
+        if why:
+            raise pl.PluginListError(f"{why}: it changes nothing now")
+
+    def camera_values(self, camera: str,
+                      keys: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+        return self._host.camera_values(self.plugin_id, camera, keys)
+
+    def apply_camera_values(self, camera: str,
+                            values: Mapping[str, Any]) -> str:
+        self._closed()
+        return self._host.apply_camera_values(self.plugin_id, camera, values)
+
+    def plugin_settings(self, plugin_id: str) -> Dict[str, Any]:
+        return self._host.plugin_settings(self.plugin_id, plugin_id)
+
+    def set_plugin_settings(self, plugin_id: str, values: Mapping[str, Any],
+                            switch_on: bool = True) -> str:
+        self._closed()
+        return self._host.set_plugin_settings(self.plugin_id, plugin_id,
+                                              values, switch_on)
 
     def __repr__(self) -> str:
         return f"<plugin context {self.plugin_id}>"

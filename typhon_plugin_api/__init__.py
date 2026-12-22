@@ -110,8 +110,12 @@ from typing import (Any, Callable, Dict, FrozenSet, List, Mapping, Optional,
 #: at P3 (runs, presets, the facets, triggering), frozen as 1.0 at P5
 #: (plugins from someone else, read_data, the author's kit); 1.1 (11
 #: December 2026) adds the post-processing kit (has("kit.postprocess")); 1.2
-#: (15 December 2026) the trigger-script kit (has("kit.trigger_script")).
-API_VERSION = "1.2"
+#: (15 December 2026) the trigger-script kit (has("kit.trigger_script"));
+#: 1.3 (22 December 2026) set-ups: a plugin contributing "setups" may read
+#: and apply a camera's settings and read and change another plugin's
+#: settings (has("context.apply_camera_values")), and a running plugin is
+#: told of settings changed for it (hook settings_changed).
+API_VERSION = "1.3"
 
 #: The features of this API version, by name, for `has` (design 3.11). A
 #: hook is here only once Typhon calls it: activate and deactivate (the
@@ -210,6 +214,15 @@ FEATURES: FrozenSet[str] = frozenset({
     # read_trigger_contract, the child-process runner, live pictures for
     # look()) and its window.
     "kit.trigger_script",
+    # Set-ups (API 1.3, 22 December 2026): one click fills the settings a
+    # job needs across the rig. A plugin whose manifest contributes
+    # "setups" reads a camera's settings and applies some (through the
+    # window, as the settings window's Apply does), and reads and changes
+    # another plugin's settings in this project, switching it on; a
+    # running plugin is handed its new settings (settings_changed).
+    "context.camera_values", "context.apply_camera_values",
+    "context.plugin_settings", "context.set_plugin_settings",
+    "hook.settings_changed",
 })
 
 #: What `ctx.on(event, fn)` may listen for; `fn` gets one read-only mapping.
@@ -607,6 +620,36 @@ class PluginContext(Protocol):
         code stays where it is (design 2.5); a change goes through the
         camera's settings (its "capture.*" keys), never through this copy."""
 
+    # -- set-ups (API 1.3): a plugin whose manifest contributes "setups" ---
+    def camera_values(self, camera: str,
+                      keys: Optional[Sequence[str]] = None) -> Dict[str, Any]:
+        """Camera `camera`'s settings now, key: value (as the settings
+        window keys them: "capture.mode", "ExposureTime", "RunVideo" ...);
+        only `keys` when given (a key the camera does not describe is left
+        out). Raises PermissionError without "setups" in the manifest, and
+        RuntimeError for a slot with no camera open."""
+
+    def apply_camera_values(self, camera: str,
+                            values: Mapping[str, Any]) -> str:
+        """Write `values` to camera `camera` as the settings window's Apply
+        writes a set — in a safe order, the stream stopped once if anything
+        needs that — and return what happened, in words. Refused
+        (RuntimeError) while any camera captures, and for a key the camera
+        refuses. On the UI thread. Needs "setups"."""
+
+    def plugin_settings(self, plugin_id: str) -> Dict[str, Any]:
+        """Plugin `plugin_id`'s settings in this project (its own and the
+        defaults under them), whether or not it runs. KeyError for a plugin
+        this Typhon does not have. Needs "setups"."""
+
+    def set_plugin_settings(self, plugin_id: str, values: Mapping[str, Any],
+                            switch_on: bool = True) -> str:
+        """Save `values` (plain values) as THIS project's settings of plugin
+        `plugin_id`, switching it on first when `switch_on` and it is off;
+        a running plugin with a `settings_changed` hook is handed them at
+        once, one without it uses them from its next start. What happened,
+        in words. Refused while a run is in progress. Needs "setups"."""
+
 
 @runtime_checkable
 class SourcePlugin(Protocol):
@@ -639,7 +682,8 @@ class FeaturePlugin(Protocol):
     or None lets it go), `on_run_started(run)` and `on_run_finished(run) ->
     dict | None` (its block in the run's end record); with "presets",
     `preset_values(camera) -> dict` and `apply_preset_values(camera,
-    values)`; with "frame_stage" (built-in plugins only), `frame_stage(
+    values)`; `settings_changed(values)` (API 1.3), its whole settings
+    after another plugin (a set-up) changed them in this project; with "frame_stage" (built-in plugins only), `frame_stage(
     camera)` -> `stage(image, meta) -> picture` for the run about to
     start, or None — run after the core's Downsample, handed a read-only
     picture and meta.

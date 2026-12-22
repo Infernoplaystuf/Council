@@ -7,8 +7,9 @@ Typhon. You can add support for any other camera by
 writing a plugin for it: one folder holding a small `plugin.json` and some
 Python. You don't need to change any of Typhon's own code.
 
-This guide covers plugin API **1.2** (1.0 plus the post-processing kit of
-section 11.1 and the trigger-script kit of section 11.2). It walks through a complete working
+This guide covers plugin API **1.3** (1.0 plus the post-processing kit of
+section 11.1, the trigger-script kit of section 11.2 and the set-up calls
+of section 11.3). It walks through a complete working
 example, a plugin for any USB webcam that OpenCV can open:
 [`examples/typhon_plugins/example_webcam/`](../examples/typhon_plugins/example_webcam/).
 
@@ -1032,6 +1033,32 @@ Export app…, as in 11.1.
 The full API reference is `typhon_plugin_api/__init__.py`, and its working
 notes are `docs/typhon_plugin_api_notes.md`.
 
+### 11.3 Set-ups: changing camera and plugin settings (API 1.3)
+
+Added 22 December 2026 for the built-in **Setups** plugin
+(`typhon_plugins/setups/`, guide `docs/typhon_setups.md`), which fills
+every setting a job needs with one click. A feature plugin whose
+`plugin.json` lists **`"setups"`** in `contributes` gets four more context
+calls (the Plugins window's review says, before approval, that such a
+plugin may change your cameras' and other plugins' settings; without
+`"setups"` each call raises `PermissionError`):
+
+| Call | What it does |
+|---|---|
+| `ctx.camera_values(camera, keys=None)` | The camera slot's settings now, `{key: value}`, keyed as the settings window keys them (`"capture.mode"`, `"capture.source"`, `"ExposureTime"`, an Optris's `"RunVideo"` ...); only `keys` when given. A key the camera does not describe is left out. |
+| `ctx.apply_camera_values(camera, values)` | Writes `values` as the settings window's **Apply** does (Typhon's safe order; the stream stopped and started once if a change needs it, waited for). The window shows the camera it showed before. Returns what happened, in words. Raises `RuntimeError` during a run or for a value the camera refuses. Call it on the UI thread (a panel's button). |
+| `ctx.plugin_settings(plugin_id)` | Another plugin's settings in this project (its defaults from the base set, its project values over them). A key the plugin never saved is not there: it uses its own default. `KeyError` for a plugin this Typhon does not have. |
+| `ctx.set_plugin_settings(plugin_id, values, switch_on=True)` | Saves `values` (plain values) as this project's settings of that plugin, switching it on first when it is off (its strip button appears). A running plugin that has the hook **`settings_changed(values)`** is handed its whole settings at once; one without it uses them from Typhon's next start. Refused during a run. Returns what happened, in words. |
+
+`settings_changed(values)` is an optional hook of any feature plugin
+(API 1.3): keep the new settings and show them in your window without
+saving them again. Buffer and pick and the NIR trigger helper have it
+(their panels' `show_settings`).
+
+`has("context.apply_camera_values")` (and the other three names, and
+`"hook.settings_changed"`) says whether this Typhon offers them; set
+`"api": "1.3"` in a plugin that uses them.
+
 ---
 
 ## 12. House rules
@@ -1058,7 +1085,7 @@ notes are `docs/typhon_plugin_api_notes.md`.
 | *its id ... holds an underscore* | Use dots and plain letters: `acme.thermal`, not `acme_thermal`. |
 | *another folder ... holds a plugin with the id ...* | Two copies are in the plugins folder; take one out. |
 | *it holds compiled code* | Delete `__pycache__`, `.pyc` and `.dll` files from the folder. |
-| *it was written for plugin API X* | Set `"api"` to the version this Typhon has (`1.2`; `1.0` works too unless the plugin uses the post-processing kit, which needs `1.1`, or the trigger-script kit, which needs `1.2`). |
+| *it was written for plugin API X* | Set `"api"` to the version this Typhon has (`1.3`; `1.0` works too unless the plugin uses the post-processing kit, which needs `1.1`, the trigger-script kit, which needs `1.2`, or the set-up calls, which need `1.3`). |
 | *needs Python package ...* | Install it into the Python that Typhon runs under. Typhon never installs anything. |
 | *faulted* | Look in `<project>/plugin_errors.log` for the traceback. The plugin is off until the next start. |
 | *its backend name ... has no dot* | Set `backend` to your id. |
@@ -1101,6 +1128,9 @@ plugins shaped it (October 2026). **1.0** (9 November 2026) froze the API.
 (`typhon_plugin_api.postprocess`, `has("kit.postprocess")`, section 11.1).
 **1.2** (15 December 2026) added the trigger-script kit
 (`typhon_plugin_api.trigger_script`, `has("kit.trigger_script")`, section
-11.2). A 1.0 or 1.1 plugin runs unchanged.
+11.2). **1.3** (22 December 2026) added the set-up calls (section 11.3:
+`camera_values`, `apply_camera_values`, `plugin_settings`,
+`set_plugin_settings`, the `settings_changed` hook, the `"setups"`
+contribution). A 1.0, 1.1 or 1.2 plugin runs unchanged.
 From 1.0, an addition raises the minor number and a removal or change raises
 the major.

@@ -532,6 +532,61 @@ class BufferPickPanel(QWidget):
                 **{f"{c}_ms": b.value() for c, b in self.code_ms.items()},
                 **{f"{c}_tol": b.value() for c, b in self.code_tol.items()}}
 
+    def _widgets(self) -> Dict[str, Any]:
+        """Each setting's widget, by the key values() gives it."""
+        return {"enabled": self.enabled_box, "port": self.port_box,
+                "baud": self.baud_box, "data_bits": self.bits_box,
+                "parity": self.parity_box, "stop_bits": self.stop_box,
+                "ending": self.ending_box, "custom_ending": self.custom_edit,
+                "match": self.match_box, "match_text": self.match_edit,
+                "unit": self.unit_box, "before": self.before_box,
+                "after": self.after_box, "save_frames": self.frames_box,
+                "save_max": self.max_box, "save_sum": self.sum_box,
+                "memory_gb": self.memory_box,
+                "simulated_every_s": self.sim_every,
+                "simulated_text": self.sim_text, "mode": self.mode_box,
+                "window_from": self.from_box, "start_text": self.start_edit,
+                "stop_text": self.stop_edit,
+                "line_camera": self.line_camera_box, "line": self.line_box,
+                "line_active": self.active_box,
+                "pad_before": self.pad_before_box,
+                "pad_after": self.pad_after_box, "min_gap_ms": self.gap_box,
+                "capture_before": self.cap_before_box,
+                "capture_after": self.cap_after_box,
+                "arm_timeout_s": self.arm_timeout_box,
+                "capture_cameras": self.capture_on_edit,
+                "record_cameras": self.record_on_edit,
+                "recording_picture": self.recording_picture_box,
+                **{f"{c}_ms": b for c, b in self.code_ms.items()},
+                **{f"{c}_tol": b for c, b in self.code_tol.items()}}
+
+    def show_settings(self, s: Any) -> None:
+        """Show settings `s` (a PickSettings) changed from outside the
+        window — by a set-up — without saving them again."""
+        values = s.values()
+        was, self._loading = self._loading, True
+        try:
+            for key, widget in self._widgets().items():
+                if key not in values:
+                    continue
+                value = values[key]
+                if isinstance(widget, QCheckBox):
+                    widget.setChecked(bool(value))
+                elif isinstance(widget, QComboBox):
+                    text = str(value)
+                    if widget.isEditable():
+                        widget.setEditText(text)
+                    elif widget.findText(text) >= 0:
+                        widget.setCurrentText(text)
+                elif isinstance(widget, QDoubleSpinBox):
+                    widget.setValue(float(value))
+                elif isinstance(widget, QLineEdit):
+                    widget.setText(str(value))
+        finally:
+            self._loading = was
+        self._show_rows()
+        self.status_label.setText(self._status_words())
+
     def _edited(self, *_: Any) -> None:
         if self._loading:
             return
