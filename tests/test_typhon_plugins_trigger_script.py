@@ -9,6 +9,9 @@ the plugin in the fake host (a snapshot run fired from a script, from
 look() on the simulated camera's live pictures, a script that fails
 mid-run), its window and the author's check on the example plugin.
 """
+# It asserts how long things take: tests/run_all.py runs it by itself,
+# after the other files, so a loaded CI runner does not fail it.
+# run_all: alone
 from __future__ import annotations
 
 import json
@@ -233,8 +236,10 @@ def test_the_local_network_is_allowed_with_camera_link():
 
 def test_look_is_handed_pictures_and_fires(tmp_path):
     c = contract_of(LOOK)
+    # 3 s of pictures at 30 a second for at least 10 handed over: 1 s
+    # handed 8 on a loaded Windows runner (CI, 2026-12-16).
     result = ts.run_test(LOOK.encode(), c, PY, c.defaults(),
-                         tmp_path / "w", seconds=1.0)
+                         tmp_path / "w", seconds=3.0)
     assert result.ok, (result.error, result.lines)
     assert result.pictures >= 10
     assert len(result.fires) >= 3

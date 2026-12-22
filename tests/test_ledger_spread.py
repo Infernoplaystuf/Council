@@ -9,6 +9,9 @@ not asked again and its question goes elsewhere; Cancel while answers are
 out gives a cancelled run without those workbooks; a table template's
 header layouts are asked at once.
 """
+# It asserts how long things take: tests/run_all.py runs it by itself,
+# after the other files, so a loaded CI runner does not fail it.
+# run_all: alone
 from __future__ import annotations
 
 import json
@@ -250,12 +253,23 @@ def test_header_layouts_are_asked_at_once(tmp_path, vault, monkeypatch):
                    "sex": "Gender"}
             return json.dumps({"mappings": [{"header": h, "field": ans.get(h)}
                                             for h in heads]}), "fake-granite"
-    # each answer takes 1 s: building a question (done one at a time) took
-    # over 0.2 s on a slow Windows runner, so 0.2 s answers never overlapped
-    monkeypatch.setattr(ls, "node_chat", lambda *a, **k: Headers("pc2", 1.0))
+    # An answer waits (up to 20 s) for a second question to be out with it,
+    # rather than taking a fixed time: questions are BUILT one at a time,
+    # and a slow Windows runner built one in over 0.2 s, then over 1 s
+    # (PR #118), so fixed-length answers never overlapped there. Asked side
+    # by side, the second comes while the first waits; asked one at a time
+    # (the regression this pins), none ever does and most stays 1.
+    together = threading.Event()
+
+    def meet(_fake):
+        if Fake.live >= 2:
+            together.set()
+        together.wait(20.0)
+    monkeypatch.setattr(ls, "node_chat",
+                        lambda *a, **k: Headers("pc2", 0.0, on_call=meet))
     _machines(vault, nr.Node("pc2", "http://10.0.0.5:11434", True, 2, "gemma3:12b"))
     ex = li._extract_records(csv, files, tmp_path / "r.xlsx", _NoProg(), None,
-                             "ollama:none", chat=Headers("here", 1.0))
+                             "ollama:none", chat=Headers("here", 0.0, on_call=meet))
     assert Fake.most >= 2
     assert "3 header layout(s)" in ex.assist and "Shared across machines" in ex.assist
     assert ex.records == 6

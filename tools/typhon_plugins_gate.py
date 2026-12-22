@@ -166,6 +166,9 @@ NOT_GATED: Dict[str, str] = {
     "tests/test_qt_app_examples.py":
         "uses gui_reference's EXAMPLES_DIR (examples/qt_apps, the Qt apps "
         "the models read), not Typhon's examples/gui",
+    "tests/test_run_all.py":
+        "names the Typhon test files that tests/run_all.py runs alone "
+        "(they measure time); tests the suite runner, not Typhon",
     "tests/test_physics_project.py":
         "uses council_core.physics_project's EXAMPLES_DIR (examples/"
         "physics_models, the worked physics models), not Typhon's "

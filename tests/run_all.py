@@ -24,6 +24,20 @@ fails at session end with FileNotFoundError (CI, PR #70). The folder is
 kept short (TEMP/raXXXXXXXX/t, shorter than pytest-of-<user>/pytest-N):
 tests of Windows' 260-character paths count on it (test_dream3d_e2e).
 
+FILES THAT MEASURE TIME RUN ALONE. A file with the line
+
+    # run_all: alone
+
+near its top (in its first 60 lines) asserts how long something takes, or
+that things overlap in time (Stop within 1 s, a hung hook bounded, two
+questions out at once, a 0.4 s recording window). Run beside three other
+files on CI's 4-core Windows runner those failed at random, a different one
+each run (PR #118: a Stop that took 1.13 s, Start held 3.4 s, a 15 s file
+taking 51 s), while every one passed alone. They now run after the others,
+one at a time, with the machine to themselves: the limits they assert stay
+as they are, and a real slowdown still fails them. --no-alone runs them
+with the rest, as before.
+
 Standard library only, so it runs before anything else is installed.
 """
 from __future__ import annotations
@@ -42,6 +56,9 @@ from typing import List, Optional, Sequence, Tuple
 ROOT = Path(__file__).resolve().parent.parent
 SUITES = ("tests", "inferno_local/tests")
 TAIL_LINES = 40
+#: The line that puts a test file in the run-alone lane (see above).
+ALONE_MARK = "# run_all: alone"
+ALONE_SCAN_LINES = 60
 
 
 def test_files(roots: Sequence[str] = SUITES) -> List[Path]:
@@ -53,6 +70,20 @@ def test_files(roots: Sequence[str] = SUITES) -> List[Path]:
     # Slowest first would be better; largest first is a fair stand-in and
     # keeps a long file from starting last and stretching the run.
     return sorted(files, key=lambda p: -p.stat().st_size)
+
+
+def runs_alone(path: Path) -> bool:
+    """The file says it measures time (ALONE_MARK in its first lines)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for i, line in enumerate(fh):
+                if i >= ALONE_SCAN_LINES:
+                    break
+                if line.strip() == ALONE_MARK:
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 def run_one(path: Path, logs: Path, timeout: int) -> Tuple[Path, str, float]:
@@ -101,6 +132,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--timeout", type=int, default=900,
                     help="seconds one file may take (default 900)")
     ap.add_argument("--logs", default="", help="folder for the per-file logs")
+    ap.add_argument("--no-alone", action="store_true",
+                    help="run the files marked '# run_all: alone' with the "
+                         "rest instead of one at a time at the end")
     args = ap.parse_args(argv)
     # A Windows console is cp1252: one replacement character in a failing
     # file's log would end the summary with a UnicodeEncodeError.
@@ -114,19 +148,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
              else test_files())
     logs = Path(args.logs or tempfile.mkdtemp(prefix="council-tests-"))
     logs.mkdir(parents=True, exist_ok=True)
+    alone = [] if args.no_alone else [f for f in files if runs_alone(f)]
+    shared = [f for f in files if f not in alone]
     print(f"{len(files)} test files, {args.jobs} at a time; logs in {logs}",
           flush=True)
+    if alone:
+        print(f"then {len(alone)} that measure time, one at a time: "
+              + ", ".join(f.name for f in alone), flush=True)
 
     results: List[Tuple[Path, str, float]] = []
     began = time.monotonic()
+
+    def said(path: Path, status: str, secs: float, lane: str = "") -> None:
+        results.append((path, status, secs))
+        mark = "ok  " if status == "passed" else status.upper()
+        print(f"[{len(results):3}/{len(files)}] {mark} {secs:6.1f}s "
+              f"{path.relative_to(ROOT).as_posix()}{lane}", flush=True)
+
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        futures = [pool.submit(run_one, f, logs, args.timeout) for f in files]
+        futures = [pool.submit(run_one, f, logs, args.timeout) for f in shared]
         for fut in as_completed(futures):
-            path, status, secs = fut.result()
-            results.append((path, status, secs))
-            mark = "ok  " if status == "passed" else status.upper()
-            print(f"[{len(results):3}/{len(files)}] {mark} {secs:6.1f}s "
-                  f"{path.relative_to(ROOT).as_posix()}", flush=True)
+            said(*fut.result())
+    for f in alone:
+        said(*run_one(f, logs, args.timeout), lane=" (alone)")
 
     bad = [r for r in results if r[1] != "passed"]
     for path, status, _ in sorted(bad):
