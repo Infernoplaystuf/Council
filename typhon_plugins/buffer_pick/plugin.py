@@ -68,7 +68,8 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Deque, Dict, List, Optional, Sequence
+from typing import (Any, Callable, Deque, Dict, List, Mapping, Optional,
+                    Sequence)
 
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
@@ -307,6 +308,8 @@ class BufferPickPlugin:
         self.learn_groups: List[Dict[str, float]] = []
         #: the clock frames and pulses are timed on (a test sets its own)
         self.clock: Callable[[], float] = time.perf_counter
+        #: Its windows' panels, told of settings a set-up changed.
+        self._panels: List[Any] = []
 
     # -- life ---------------------------------------------------------------
     def activate(self, ctx: api.PluginContext) -> None:
@@ -344,6 +347,16 @@ class BufferPickPlugin:
         except Exception as exc:                          # noqa: BLE001
             return str(exc)
         return ""
+
+    def settings_changed(self, values: Mapping[str, Any]) -> None:
+        """Its settings, changed in the project by a set-up (plugin API
+        1.3): used from the next run, and shown in its window."""
+        self.settings = core.PickSettings.from_values(dict(values))
+        for panel in list(self._panels):
+            try:
+                panel.show_settings(self.settings)
+            except RuntimeError:                  # its window was closed
+                self._panels.remove(panel)
 
     def frame_cameras(self) -> List[str]:
         """The rig's frame camera slots now (cam1, cam2 ...): the ones the
@@ -1185,7 +1198,9 @@ class BufferPickPlugin:
 
     def panel(self, parent: Any = None) -> Any:
         from .panel import BufferPickPanel
-        return BufferPickPanel(self, parent)
+        made = BufferPickPanel(self, parent)
+        self._panels.append(made)
+        return made
 
 
 def _secs(seconds: float) -> str:

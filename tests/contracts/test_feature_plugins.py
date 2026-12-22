@@ -112,7 +112,7 @@ def test_the_built_in_feature_plugins_are_the_nine():
                            "typhon.buffer_pick", "typhon.evk_view",
                            "typhon.evk_layers", "typhon.homography",
                            "typhon.layer_defects", "typhon.cxp_layers",
-                           "typhon.nir_link"]
+                           "typhon.nir_link", "typhon.setups"]
 
 
 def test_reading_their_manifests_imports_none_of_them():
