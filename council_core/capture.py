@@ -42,7 +42,9 @@ triggered are not imported here.
 """
 from __future__ import annotations
 
+import array
 import collections
+import collections.abc
 import csv
 import os
 import re
@@ -51,7 +53,8 @@ import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import (Any, Callable, Deque, Dict, List, Mapping, Optional,
+                    Tuple)
 
 from . import cameras
 
@@ -1072,6 +1075,86 @@ def _writers() -> int:
 DEFAULT_WRITERS = _writers()
 
 
+#: A saved picture's name: anything, then its frame number, then its
+#: suffix ("20261222_120000_frame_000123.png").
+_NUMBERED = re.compile(r"^(?P<head>.*?)(?P<digits>[0-9]+)(?P<tail>\.[^.]*)?\Z",
+                       re.DOTALL)
+
+
+class SavedPaths(collections.abc.Sequence):
+    """FrameWriter.paths: every file a recording wrote, in grab order — kept
+    as small as a number per frame.
+
+    WHY: a list of Path objects cost about 640 bytes a frame (the Path, its
+    cached text and parsed parts), and it is kept for the whole run.
+    Measured with six cameras recording (tools/typhon_soak.py): 460 MB per
+    million frames, the largest thing still growing — about 3 GB after six
+    hours of six cameras, enough to take a PC down. Every file of one run
+    is "<folder>/<run>_frame_<number><suffix>", so one folder, one head and
+    one suffix are kept once and each frame is its number (8 bytes); a name
+    that does not fit is kept whole. Reads give Paths, as the list did."""
+
+    __slots__ = ("_dir", "_head", "_tail", "_width", "_numbers", "_odd")
+
+    def __init__(self, paths: Any = ()) -> None:
+        self._dir: Optional[str] = None
+        self._head = ""
+        self._tail = ""
+        self._width = 0
+        self._numbers = array.array("q")
+        #: position -> the whole path, for a name that does not fit
+        self._odd: Dict[int, str] = {}
+        for path in paths:
+            self.append(path)
+
+    def append(self, path: Any) -> None:
+        text = os.fspath(path)
+        folder, name = os.path.split(text)
+        match = _NUMBERED.match(name)
+        if match is not None:
+            head, digits = match.group("head"), match.group("digits")
+            tail = match.group("tail") or ""
+            if self._dir is None:
+                self._dir, self._head, self._tail = folder, head, tail
+                self._width = len(digits)
+            number = int(digits)
+            if (folder == self._dir and head == self._head
+                    and tail == self._tail and len(digits) < 19
+                    and f"{number:0{self._width}d}" == digits):
+                self._numbers.append(number)
+                return
+        self._odd[len(self._numbers)] = text
+        self._numbers.append(-1)
+
+    def _at(self, i: int) -> Path:
+        odd = self._odd.get(i)
+        if odd is not None:
+            return Path(odd)
+        name = f"{self._head}{self._numbers[i]:0{self._width}d}{self._tail}"
+        return Path(self._dir or "", name) if self._dir else Path(name)
+
+    def __len__(self) -> int:
+        return len(self._numbers)
+
+    def __getitem__(self, i: Any) -> Any:
+        if isinstance(i, slice):
+            return [self._at(j) for j in range(*i.indices(len(self)))]
+        n = len(self)
+        if i < 0:
+            i += n
+        if not 0 <= i < n:
+            raise IndexError("SavedPaths index out of range")
+        return self._at(i)
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, (list, tuple, SavedPaths)):
+            return list(self) == list(other)
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return f"<SavedPaths {len(self)} file(s)>"
+
+
 class FrameWriter:
     """Saves frames on its OWN threads, so saving can never stall the camera.
 
@@ -1155,7 +1238,8 @@ class FrameWriter:
         self._end_after: Optional[Tuple[Any, str]] = None
         #: Every file written, in GRAB order — append-only, so a viewer can
         #: pick up new frames without rescanning a folder of thousands.
-        self.paths: List[Path] = []
+        #: A number a frame, not a Path a frame (SavedPaths).
+        self.paths: SavedPaths = SavedPaths()
         self._queue: collections.deque = collections.deque()
         self._queued_bytes = 0
         #: Bytes of frames saved, and (time, bytes) marks for the saving
@@ -1573,7 +1657,9 @@ class CaptureSession:
         self._stopping = threading.Event()
         self._lock = threading.RLock()   # re-entrant: _took holds it across _record
         self._stats = Stats()
-        self._marks: List[float] = []
+        #: Arrival times inside RATE_WINDOW: a deque, so the oldest goes in
+        #: one step (a list's pop(0) moved every mark, per frame).
+        self._marks: Deque[float] = collections.deque()
         #: When the last frame arrived (the clock's time) — or the stream
         #: started, before the first; None before any start.
         self._last_frame_at: Optional[float] = None
@@ -1623,7 +1709,7 @@ class CaptureSession:
         self._stats = Stats()
         self._last_frame_id = None
         self._fails_since_frame = 0
-        self._marks = []
+        self._marks = collections.deque()
         self.mailbox.dropped = 0
         self._counted_from = len(self._writers)
         self._ended_stats = None
@@ -1712,6 +1798,8 @@ class CaptureSession:
             # so it sees either the old writer and old counts or the new.
             if reset:
                 self._reset_locked()
+            if writer is not None:
+                self._forget_finished_writers()
             old = self.writer
             broken, self._broken = self._broken, None
             self.gate = gate if writer is not None else None
@@ -1753,6 +1841,21 @@ class CaptureSession:
             # run is whole on disk when the app's Stop returns.
             finished = broken.close(drain_timeout) and finished
         return finished
+
+    def _forget_finished_writers(self) -> None:
+        """Let go of the writers of EARLIER runs that are done: no thread
+        left, nothing waiting. Lock held. They no longer count (stats reads
+        from `_counted_from`), and kept, a window left open all day kept
+        every run's writer — and each one's list of files — until the
+        camera was disconnected. One still landing frames stays, so close()
+        still waits for it."""
+        earlier = self._writers[:self._counted_from]
+        keep = [w for w in earlier
+                if w is self.writer or w is self._broken or w.alive
+                or w.pending]
+        if len(keep) != len(earlier):
+            self._writers = keep + self._writers[self._counted_from:]
+            self._counted_from = len(keep)
 
     def run_stats(self) -> Stats:
         """The latest recording's numbers: the camera's counts as they were
@@ -2070,7 +2173,7 @@ class CaptureSession:
         self._marks.append(now)
         cutoff = now - RATE_WINDOW
         while self._marks and self._marks[0] < cutoff:
-            self._marks.pop(0)
+            self._marks.popleft()
         if len(self._marks) < 2:
             return 0.0
         span = self._marks[-1] - self._marks[0]

@@ -78,7 +78,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Tup
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,15}\Z")
 
 #: The most cameras one window runs (multi-camera design: 2-4).
-MAX_SLOTS = 4
+MAX_SLOTS = 8
 
 #: What a slot's role may be (multi-camera design 2.2; used from stage M2).
 ROLES = ("free", "leader", "follower")

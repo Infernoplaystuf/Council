@@ -19,6 +19,7 @@ import csv
 import io
 import threading
 import time
+from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional
@@ -35,6 +36,8 @@ LOG_COLUMNS = ("file", "index", "measured", "turn_deg", "error_deg",
                "score", "in_tolerance", "rate_fps", "note")
 #: How often the thread looks for new rows.
 LOOK_S = 0.1
+#: Phase-log rows kept in memory when they also go to a log file.
+ROWS_KEPT = 2000
 #: How long a rate change may wait for the UI thread.
 SET_WAIT_S = 3.0
 
@@ -200,14 +203,23 @@ class FanRun:
         self.set_rate = set_rate
         self.log = log
         self.measure = measure or builtin.blade_measure
-        self._rows: List[Dict[str, Any]] = []
         self._writer = csv.writer(log) if log is not None else None
+        #: The phase log's rows. With a log file they are on disk as they
+        #: come, so only the newest ROWS_KEPT stay here (a run of hours at
+        #: full rate made one dict a picture); without one they are the
+        #: log (csv_bytes), every one kept.
+        self._rows: Any = (deque(maxlen=ROWS_KEPT) if self._writer is not None
+                           else [])
         if self._writer is not None:
             self._writer.writerow(LOG_COLUMNS)
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._pending = ""
         self._seen_rows = 0
+        #: Where the next unread line of the frames CSV starts, and its
+        #: header: each look reads only what was added since the last.
+        self._offset = 0
+        self._header: Optional[List[str]] = None
         self.behind = 0
         self.missing = 0
         self.failed_sets = 0
@@ -251,20 +263,32 @@ class FanRun:
 
     # -- one look at the frames CSV --------------------------------------------
     def new_rows(self) -> List[Dict[str, str]]:
-        """Rows of the run's frames CSV not yet seen (whole lines only)."""
+        """Rows of the run's frames CSV not yet seen (whole lines only).
+
+        Only the bytes added since the last look are read. It once read and
+        parsed the WHOLE file ten times a second: at hour six of a 30 fps
+        run that is 650,000 rows a look — seconds of CPU and hundreds of MB
+        each time, growing all run."""
         index = self.folder / f"{self.run}{INDEX_SUFFIX}"
         try:
             with open(index, "rb") as handle:
+                handle.seek(self._offset)
                 data = handle.read()
         except OSError:
             return []
         end = data.rfind(b"\n")
         if end < 0:
             return []
+        self._offset += end + 1
         text = data[:end + 1].decode("utf-8", errors="replace")
-        rows = list(csv.DictReader(io.StringIO(text)))
-        out = rows[self._seen_rows:]
-        self._seen_rows = len(rows)
+        lines = list(csv.reader(io.StringIO(text)))
+        if self._header is None:
+            if not lines:
+                return []
+            self._header, lines = lines[0], lines[1:]
+        header = self._header
+        out = [dict(zip(header, line)) for line in lines if line]
+        self._seen_rows += len(out)
         return out
 
     def step(self, act: bool = True) -> int:

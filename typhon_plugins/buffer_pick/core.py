@@ -27,13 +27,17 @@ import math
 import os
 import queue
 import struct
+import sys
 import threading
 import time
 import zlib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Mapping, Optional, Tuple
+
 from collections import deque
+
+from council_core import frame_memory
 
 # ======================================================================
 # Settings
@@ -1010,6 +1014,9 @@ class Pick:
     status: str = ""
     #: "around" (a message's pick) or "capture" (a capture pulse's)
     kind: str = "around"
+    #: Bytes of its frames counted against the gate's memory limit while
+    #: it waits for the saver (given back once saved).
+    queued_bytes: int = 0
 
     def take(self, held: Held) -> bool:
         """`held` is offered as an "after" frame; True once complete (the
@@ -1155,7 +1162,11 @@ class BufferGate:
         self._lock = threading.Lock()
         self._ring: Deque[Held] = deque()
         self._bytes = 0
-        self._limit = int(settings.memory_gb * (1 << 30))
+        # The memory limit is this camera's ask of ONE ceiling every frame
+        # buffer shares (council_core.frame_memory): six cameras at 4 GB
+        # each no longer add up to more RAM than the PC has.
+        self._ask = int(settings.memory_gb * (1 << 30))
+        frame_memory.claim(self, self._ask)
         self._waiting: List[Pick] = []
         self._windows: List[Window] = []
         #: bytes of window frames handed to the saver and not yet written
@@ -1271,9 +1282,27 @@ class BufferGate:
             while self._ring and now - self._ring[0].t > \
                     before + 2 * self.lag + 0.05:
                 self._drop()
+        if self._ring and self._bytes > self._limit:
+            note = frame_memory.lowered(self)
+            if note:
+                print(f"[Typhon] {self.camera}: {note}", file=sys.stderr)
         while self._ring and self._bytes > self._limit:
             self._drop()
             self.trimmed += 1
+
+    @property
+    def _limit(self) -> int:
+        """The bytes this camera's buffer (and, apart, its saver) may
+        hold now: its Memory limit, lowered when every buffer together
+        would pass the PC's ceiling (council_core.frame_memory)."""
+        return frame_memory.limit(self, self._ask)
+
+    @_limit.setter
+    def _limit(self, nbytes: int) -> None:
+        """A new Memory limit for this camera (its ask of the ceiling)."""
+        self._ask = int(nbytes)
+        if not self.closed:
+            frame_memory.claim(self, self._ask)
 
     def _drop(self) -> None:
         old = self._ring.popleft()
@@ -1482,6 +1511,8 @@ class BufferGate:
             else:
                 cut += 1
                 self._finish_window(w, f"cut short: {why}")
+        # Its share of the frame-memory ceiling goes back to the others.
+        frame_memory.release(self)
         return cut
 
     def _finish(self, pick: Pick, status: str) -> None:
@@ -1489,6 +1520,21 @@ class BufferGate:
         if pick.short_before and status == "ok":
             status = "ok, fewer before than asked"
         pick.status = status
+        # A finished pick waits for the saver with its frames: counted
+        # against the memory limit as a window's frames are. Picks coming
+        # faster than the disk saves them once piled up without bound —
+        # past the limit, the pick's frames are let go and its row says so.
+        nbytes = sum(int(h.nbytes) for h in pick.frames)
+        with self._lock:
+            over = bool(self._queued) and \
+                self._queued + nbytes > self._limit
+            if not over:
+                self._queued += nbytes
+                pick.queued_bytes = nbytes
+        if over:
+            pick.before, pick.after = [], []
+            pick.status = ("not saved: the saver was more than the memory "
+                           "limit behind")
         self.saver.put(self, pick)
 
     @property
@@ -2138,7 +2184,15 @@ class Saver:
             gate, pick = item
             self.busy = True
             try:
-                row = self._save(gate, pick)
+                try:
+                    row = self._save(gate, pick)
+                finally:
+                    # its frames are written (or failed): the memory goes
+                    gone = getattr(pick, "queued_bytes", 0)
+                    told = getattr(gate, "written", None)
+                    if gone and callable(told):
+                        pick.queued_bytes = 0
+                        told(gone)
                 self.rows.append(row)
                 self.saved += 1
             except Exception as exc:                      # noqa: BLE001

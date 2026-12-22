@@ -81,9 +81,15 @@ from pathlib import Path
 from typing import (Any, Callable, Deque, Dict, List, Mapping, Optional,
                     Tuple)
 
+from council_core import frame_memory
+
 from ..buffer_pick import core as files
 from . import timing
 from .modbus import ModbusError, parse_address
+
+#: Finished exposures a gate still lists (the newest), for its panel and
+#: tests; older ones are let go.
+KEEP_DONE = 16
 
 PREFIX = "exp_"
 
@@ -300,7 +306,10 @@ class ExposureGate:
         self._lock = threading.Lock()
         self._queue: Deque[_Held] = deque()
         self._bytes = 0
-        self._limit = int(settings.memory_gb * (1 << 30))
+        # One ceiling for every camera's frames held in RAM
+        # (council_core.frame_memory), this camera's Memory limit its ask.
+        self._ask = int(settings.memory_gb * (1 << 30))
+        frame_memory.claim(self, self._ask)
         self.windows: List[Window] = []
         self.closed = False
         self.frames_seen = 0
@@ -354,6 +363,7 @@ class ExposureGate:
         """The run ended: an open window stops here; no new frames."""
         self.close(t, RUN_ENDED)
         self.closed = True
+        frame_memory.release(self)
 
     # -- the worker -----------------------------------------------------------
     def process(self, now: float, add: Callable[[Window, _Held], None]
@@ -395,11 +405,32 @@ class ExposureGate:
                 if first_t is None or first_t > w.stop:
                     w.done = True
                     done.append(w)
+            finished = [w for w in self.windows if w.done]
+            if len(finished) > KEEP_DONE:
+                # A finished exposure has gone to the saver; only the last
+                # few stay in this list. Every frame looks through it, and
+                # over a run of hours it held every exposure ever taken.
+                old = set(map(id, finished[:-KEEP_DONE]))
+                self.windows = [w for w in self.windows if id(w) not in old]
         return done
 
     def _pop(self) -> None:
         old = self._queue.popleft()
         self._bytes -= old.nbytes
+
+    @property
+    def _limit(self) -> int:
+        """Bytes of frames this camera may have waiting: its Memory limit,
+        lowered when every frame buffer together would pass the PC's
+        ceiling (council_core.frame_memory)."""
+        return frame_memory.limit(self, self._ask)
+
+    @_limit.setter
+    def _limit(self, nbytes: int) -> None:
+        """A new Memory limit for this camera (its ask of the ceiling)."""
+        self._ask = int(nbytes)
+        if not self.closed:
+            frame_memory.claim(self, self._ask)
 
     def queued(self) -> int:
         with self._lock:

@@ -387,7 +387,8 @@ Never confirm a capability your manifest doesn't declare. The check (section
 9) fails a plugin that does.
 
 **Several cameras in one window (16 November 2026).** A Typhon window can
-run up to four cameras at once, in any mix. Your plugin's `open_camera` is
+run up to eight cameras at once, in any mix (four until 22 December
+2026). Your plugin's `open_camera` is
 then called once for each of your cameras the user connects, each time
 with its own `camera` name (`cam1`, `cam2`, ...). Each open must return a
 `Device` of its own that shares nothing with the others. Each camera keeps
@@ -1073,6 +1074,19 @@ saving them again. Buffer and pick and the NIR trigger helper have it
   `ctx.data_dir()`.
 - Ask `api.has("feature.name")` for optional features instead of comparing
   version numbers.
+- Runs last hours (Andy, 22 December 2026: six cameras for six hours).
+  Nothing your plugin keeps may grow with every frame: write rows to a file
+  as they come and keep only the last few in memory (a `deque` with a
+  `maxlen`); read a growing file from where you last stopped, not from the
+  start; give every queue a limit and count what it drops; and never block
+  forever in a Stop (`put` and `join` with a timeout). A plugin that holds
+  frames in RAM (a ring buffer, frames waiting for a saver) says how much
+  through `council_core.frame_memory`: `claim(self, bytes)` when it starts,
+  `limit(self, bytes)` before keeping a frame, `release(self)` when the run
+  ends. Every buffer of every camera then shares one ceiling (60 % of RAM
+  less the core's save queue; `TYPHON_PLUGIN_RAM_GB`), as Buffer and pick,
+  the NIR helper and the PLC exposure do. `python tools/typhon_soak.py`
+  records with several cameras for as long as asked and prints what grew.
 
 ---
 

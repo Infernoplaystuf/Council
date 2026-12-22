@@ -87,6 +87,8 @@ TYPHON_FILES = (
     "tests/test_pylon_env.py",
     "tests/test_typhon_saving.py",
     "tests/test_typhon_multicamera.py",
+    "tests/test_typhon_long_run.py",                 # six cameras, hours
+    "tests/test_typhon_frame_memory.py",             # one RAM ceiling
     "tests/test_typhon_layouts.py",                  # Layout dropdown
     "tests/test_openeb_install.py",
     "tests/test_runs_without_metavision.py",
