@@ -376,6 +376,11 @@ same list.
 - The Speech tab transcribing a video or audio file to Markdown or text
   (faster-whisper in a child process, GPU then CPU, saved beside the file,
   Download model on press): `docs/handoff/speech_transcribe_files_2026-11-20.md`.
+- Typhon over long runs with many cameras (up to eight in a window; the
+  saved-file list a number a frame; one RAM ceiling every plugin's frame
+  buffers share, `council_core/frame_memory.py`, `TYPHON_PLUGIN_RAM_GB`;
+  the soak tool `tools/typhon_soak.py`, `--real` for the PC's own cameras):
+  `docs/handoff/typhon_long_runs_2026-12-22.md`.
 - Typhon's Layout dropdown (Classic plus calmer layouts A-D and modern dark
   ones E, G, I, J, L, O, S of the same wireframe widgets, ROI and crop box
   as one Region, plugins in a grid / Ctrl+K palette / dock tabs / chips /

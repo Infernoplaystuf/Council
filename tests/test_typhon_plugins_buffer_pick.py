@@ -50,6 +50,19 @@ BP = PLUGIN_ID
 # ======================================================================
 # Helpers
 # ======================================================================
+@pytest.fixture(autouse=True)
+def _room_for_every_buffer():
+    """These tests are about one gate's own Memory limit: the shared
+    ceiling (council_core.frame_memory, tests/test_typhon_frame_memory.py)
+    is lifted, so gates other tests left open in this process take no share
+    of it."""
+    from council_core import frame_memory
+
+    frame_memory.set_ceiling(1 << 50)
+    yield
+    frame_memory.set_ceiling(None)
+
+
 class Clock:
     def __init__(self) -> None:
         self.t = 100.0

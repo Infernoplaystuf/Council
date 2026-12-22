@@ -217,17 +217,27 @@ def test_slot_names_follow_the_designs_rule(rig):
     assert made.names() == ["cam1", "bench-left"]
 
 
-def test_a_rig_runs_at_most_four_cameras_and_names_fill_gaps(rig):
+def test_a_rig_runs_at_most_max_slots_cameras_and_names_fill_gaps(rig):
     made, _view = rig
-    made.add_slot()
-    made.add_slot()
-    made.add_slot()
-    assert made.names() == ["cam1", "cam2", "cam3", "cam4"]
+    for _ in range(camera_rig.MAX_SLOTS - 1):
+        made.add_slot()
+    assert made.names() == [f"cam{i}" for i in range(1, camera_rig.MAX_SLOTS + 1)]
     with pytest.raises(ValueError):
         made.add_slot()
     made.remove_slot("cam2")
     assert made.add_slot().name == "cam2"
-    assert [s.id for s in made.slots] == [1, 3, 4, 5]
+    assert [s.id for s in made.slots] == \
+        [1] + list(range(3, camera_rig.MAX_SLOTS + 1)) + [camera_rig.MAX_SLOTS + 1]
+
+
+def test_six_cameras_of_six_kinds_fit_in_one_rig(rig):
+    """Andy, 22 December 2026: six different cameras recording at once
+    (the limit was four)."""
+    made, _view = rig
+    assert camera_rig.MAX_SLOTS >= 6
+    for _ in range(5):
+        made.add_slot()
+    assert len(made) == 6
 
 
 def test_removing_a_slot_never_closes_or_loses_a_camera(rig):

@@ -443,9 +443,21 @@ class RunVideos:
     def stop(self, timeout: float = 60.0) -> Dict[str, Any]:
         """Every frame handed over written, the videos closed. What each
         holds."""
-        self._queue.put(None)
-        self._thread.join(timeout)
+        import time
+
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        try:
+            # Bounded like the join: a video writer stuck on a full queue
+            # would otherwise hold the window's Stop for ever.
+            self._queue.put(None, timeout=max(0.1, float(timeout)))
+        except self._full:
+            pass
+        self._thread.join(max(0.0, deadline - time.monotonic()))
         out: Dict[str, Any] = {"frames_left_out_busy": self.dropped}
+        if self._thread.is_alive():
+            # Still writing: closing the files under it would corrupt them.
+            out["still_writing"] = True
+            return out
         for video in self.videos:
             kind = "exact" if isinstance(video, LosslessVideo) else "watch"
             try:
