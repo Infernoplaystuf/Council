@@ -328,7 +328,10 @@ same list.
   from a start to a stop, from two serial messages or a camera input line
   going on then off, streamed to disk; or pulse codes on one line, told
   apart by length: capture now, start and end acquisition, acting from the
-  pulse's start through the buffer's lag, Learn, pulses.csv; the serial port
+  pulse's start through the buffer's lag, Learn, pulses.csv; or arm codes
+  (21 December 2026): a pulse arms a capture or a recording and the next
+  pulse's edges do it on chosen cameras, an Optris recording saved as
+  video.mp4 plus its summed picture; the serial port
   set per machine, the baud rate an editable drop-down; Triggering's gate
   wrappers, `typhon_plugins/trigger/gate_wraps.py`, through which it sees
   every frame): `docs/typhon_buffer_pick.md`.
@@ -351,8 +354,10 @@ same list.
   2026, optional: Optris's `optris-sdk` from PyPI; temperatures saved as
   16-bit codes, °C = code / 10 - 100, shown in colour by a view stage;
   `<run>_optris_log.csv`; the PIF's digital inputs as camera lines
-  PIF DI1 … for Buffer and pick, the RTC card's one wire; numpy and the SDK
-  in `council_core/optris_camera.py`): `docs/typhon_optris.md`.
+  PIF DI1 … for Buffer and pick, the RTC card's one wire; since 22 December
+  each run as `<run>_optris_video.mkv`, lossless 16-bit FFV1, plus an .mp4 to
+  watch, and Buffer and pick's Optris windows as `frames.mkv`; numpy and the
+  SDK in `council_core/optris_camera.py`): `docs/typhon_optris.md`.
 - The CXP pulse layers plugin (`typhon_plugins/cxp_layers/`: Andy's
   `cxp_db15_io_exemplar.py` script; pulses into a Basler CXP frame
   grabber's DB15 I/O, counted by the grabber's TriggerInStatisticsPulseCount,

@@ -68,7 +68,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Sequence
 
 import typhon_plugin_api as api
 from typhon_plugin_api import builtin
@@ -447,11 +447,17 @@ class BufferPickPlugin:
         return made
 
     # -- picks ----------------------------------------------------------------
+    def _gates(self, cameras: Sequence[str] = ()) -> List[core.BufferGate]:
+        """This run's open buffers (under the lock): those of `cameras`,
+        or every one for ()."""
+        return [g for name, g in self.gates.items() if not g.closed
+                and (not cameras or name in cameras)]
+
     def pick(self, message: str, t: Optional[float] = None,
-             capture: bool = False) -> int:
-        """A pick on every camera of the run at `t` (now). Its number (0:
-        no run is buffering). `capture`: a capture pulse's (the capture
-        before / after, saved as capture_NNNN)."""
+             capture: bool = False, cameras: Sequence[str] = ()) -> int:
+        """A pick on every camera of the run (or on `cameras`) at `t`
+        (now). Its number (0: no run is buffering). `capture`: a capture
+        pulse's (the capture before / after, saved as capture_NNNN)."""
         t = self.clock() if t is None else float(t)
         s = self.settings
         extra: Dict[str, Any] = {}
@@ -459,7 +465,7 @@ class BufferPickPlugin:
             extra = {"before": s.capture_before, "after": s.capture_after,
                      "kind": "capture"}
         with self._lock:
-            gates = [g for g in self.gates.values() if not g.closed]
+            gates = self._gates(cameras)
             if not gates:
                 return 0
             self.picks += 1
@@ -468,12 +474,14 @@ class BufferPickPlugin:
             gate.pick(number, message, t, **extra)
         return number
 
-    def open_window(self, message: str, t: Optional[float] = None) -> int:
-        """A window opened on every camera of the run at `t` (now). Its
-        number (0: no run is buffering, or one is open already)."""
+    def open_window(self, message: str, t: Optional[float] = None,
+                    cameras: Sequence[str] = ()) -> int:
+        """A window opened on every camera of the run (or on `cameras`) at
+        `t` (now). Its number (0: no run is buffering, or one is open
+        already)."""
         t = self.clock() if t is None else float(t)
         with self._lock:
-            gates = [g for g in self.gates.values() if not g.closed]
+            gates = self._gates(cameras)
             if not gates or self.window:
                 return 0
             self.picks += 1
@@ -502,7 +510,9 @@ class BufferPickPlugin:
             return self._said("no run is buffering: start a triggered run "
                               "with Buffer and pick on")
         word = "(Start now)" if start else "(Stop now)"
-        number = (self.open_window(word) if start
+        s = self.settings
+        number = (self.open_window(word, cameras=s.record_on() if s.arm
+                                   else ()) if start
                   else self.close_window(word))
         if not number:
             return self._said("a window is open already" if start
@@ -514,7 +524,9 @@ class BufferPickPlugin:
     def pick_now(self) -> str:
         """The window's Pick now: as if a message came (pulse mode: as if
         a capture pulse came)."""
-        number = self.pick("(Pick now)", capture=self.settings.pulses)
+        s = self.settings
+        number = self.pick("(Pick now)", capture=s.timed,
+                           cameras=s.capture_on() if s.arm else ())
         if not number:
             return self._said("no run is buffering: start a triggered run "
                               "with Buffer and pick on")
@@ -542,6 +554,15 @@ class BufferPickPlugin:
         why = self.settings.problem()
         if why:
             return f"Buffer and pick: {why}"
+        if self.settings.arm:
+            for label, names in (("capture on", self.settings.capture_on()),
+                                 ("record on", self.settings.record_on())):
+                missing = [n for n in names if n not in frame]
+                if missing:
+                    return (f"Buffer and pick: {', '.join(missing)} is set "
+                            f"to {label} but is not a buffered camera of "
+                            f"this run (buffered: "
+                            f"{', '.join(frame) or 'none'})")
         triggered = [n for n, c in frame.items()
                      if str(dict(getattr(c, "capture", {}) or {}).get(
                          "mode", api.MODE_CONTINUOUS))
@@ -682,7 +703,7 @@ class BufferPickPlugin:
         line off (or shut with it on) for RESYNC_CHECKS checks is put
         right. (Not for pulse codes: there the line is not the window.)"""
         watcher, hardware = self.watcher, self._watched
-        if watcher is None or hardware is None or self.settings.pulses:
+        if watcher is None or hardware is None or self.settings.timed:
             return
         line = self.settings.line
         try:
@@ -725,10 +746,10 @@ class BufferPickPlugin:
         self.pulse_log.clear()
         poller = LinePoller(hardware, s.line, high, self._pulse_level,
                             clock=self.clock)
-        self.decoder = core.PulseDecoder(s, False, self.clock())
+        kind = core.ArmDecoder if s.arm else core.PulseDecoder
+        self.decoder = kind(s, False, self.clock())
         if poller.start():
-            self.decoder = core.PulseDecoder(s, bool(poller.on),
-                                             poller.started)
+            self.decoder = kind(s, bool(poller.on), poller.started)
             self.poller = poller
             return ""
         # No level to read (a grabber's trigger): count edges, and take
@@ -760,9 +781,70 @@ class BufferPickPlugin:
         decoder = self.decoder
         if decoder is None:
             return
+        if isinstance(decoder, core.ArmDecoder):
+            for event in decoder.feed(t, on):
+                self._arm_event(event)
+            return
         pulse = decoder.feed(t, on)
         if pulse is not None:
             self._pulse(pulse)
+
+    def _arm_event(self, event: core.ArmEvent) -> str:
+        """An arm-mode event acted on (an arm noted, a capture taken on the
+        capture cameras, a recording started or ended on the record
+        cameras), logged, and written to pulses.csv. What it did."""
+        s = self.settings
+        words = event.words()
+        did = ""
+        if event.kind == core.EV_ARMED:
+            does = ("captures" if event.code == core.ARM_CAPTURE
+                    else "records")
+            did = f"armed: the next pulse {does}"
+        elif event.kind == core.EV_CAPTURE:
+            number = self.pick(words, event.t, capture=True,
+                               cameras=s.capture_on())
+            did = (f"capture {number}" if number else
+                   "no camera to capture on")
+        elif event.kind == core.EV_RECORD_START:
+            number = self.open_window(words, event.t, cameras=s.record_on())
+            did = (f"recording {number} started" if number else
+                   "ignored: a recording is on already")
+        elif event.kind == core.EV_RECORD_END:
+            number = self.close_window(words, event.t)
+            did = (f"recording {number} ended" if number else
+                   "ignored: no recording was on")
+        # A row per pulse that ended (an arm, an ignored pulse, a
+        # recording's end) and per capture (its pulse's end is not timed).
+        width = event.width_s if event.width_s is not None else 0.0
+        start = event.t - width if event.kind == core.EV_RECORD_END \
+            else event.t
+        pulse = core.Pulse(start, start + width,
+                           event.code if event.kind == core.EV_ARMED else "",
+                           event.why)
+        self._pulse_row(pulse, words, did,
+                        record=event.kind != core.EV_RECORD_START)
+        return did
+
+    def _pulse_row(self, pulse: core.Pulse, words: str, did: str,
+                   record: bool = True) -> None:
+        """The pulse's line in the window and the log, and (`record`) its
+        row of pulses.csv."""
+        with self._lock:
+            if record:
+                self.pulses += 1
+            number = self.pulses + (0 if record else 1)
+            folders = [g.picked_folder() for g in self.gates.values()]
+        folders = [f for f in dict.fromkeys(folders) if f is not None]
+        if record:
+            wall = time.time() - (self.clock() - pulse.t_start)
+            line = f"{self.line_camera} {self.settings.line}".strip()
+            row = core.pulse_row(number, pulse, wall, did, line)
+            for folder in folders:
+                self.saver.put_call(
+                    lambda f=folder: core.append_pulse_row(f, row))
+        text = f"pulse {number}: {words}" + (f" -> {did}" if did else "")
+        self.pulse_log.append(text)
+        self.log.append(f"{time.strftime('%H:%M:%S')}  {text}")
 
     def _pulse(self, pulse: core.Pulse) -> str:
         """`pulse` acted on (a capture pick, a window opened or closed),
@@ -867,6 +949,13 @@ class BufferPickPlugin:
         found = "; ".join(f"{g['ms']:g} ms (x{g['count']}, "
                           f"{g['shortest']:g}-{g['longest']:g})"
                           for g in groups)
+        if self.settings.arm:
+            if len(groups) == 2:
+                return (f"2 kinds of pulse: {found}. Use them: the shorter "
+                        f"arms a capture, the longer a recording")
+            return (f"{len(groups)} kind(s) of pulse: {found}. Arm codes need "
+                    f"two: send only the two arm codes while learning, or "
+                    f"set them by hand")
         if len(groups) == 3:
             return (f"3 kinds of pulse: {found}. Use them: the shortest is "
                     f"capture, then start, then end")
@@ -874,14 +963,22 @@ class BufferPickPlugin:
                 f"to fill the codes in; set them by hand, or learn again")
 
     def apply_learned(self) -> str:
-        """The three learned groups as the codes' lengths and tolerances."""
-        values = core.learned_settings(self.learn_groups)
-        if not values:
-            return self._said("learn three kinds of pulse first")
+        """The learned groups as the codes' lengths and tolerances (three
+        for pulse codes; two for arm codes)."""
+        if self.settings.arm:
+            values = core.learned_arm_settings(self.learn_groups)
+            if not values:
+                return self._said("learn exactly two kinds of pulse (send "
+                                  "only the two arm codes while learning)")
+        else:
+            values = core.learned_settings(self.learn_groups)
+            if not values:
+                return self._said("learn three kinds of pulse first")
         why = self.update_settings(values)
         if why:
             return self._said(why)
-        problem = self.settings.codes_problem()
+        problem = (self.settings.arm_problem() if self.settings.arm
+                   else self.settings.codes_problem())
         return self._said(problem or "the learned lengths are set")
 
     def on_run_started(self, run: api.RunInfo) -> None:
@@ -913,7 +1010,7 @@ class BufferPickPlugin:
                             f"{self.settings.line}; "
                             f"{self.settings.words()})")
             self._watched = hardware
-            note = (self._start_pulses() if self.settings.pulses
+            note = (self._start_pulses() if self.settings.timed
                     else self._start_line())
             if note:
                 self.log.append(f"({note})")
@@ -949,6 +1046,11 @@ class BufferPickPlugin:
             for gate in gates:
                 if not gate.closed:
                     gate.expire()
+            decoder = self.decoder
+            if isinstance(decoder, core.ArmDecoder):
+                gone = decoder.expire(self.clock())
+                if gone is not None:
+                    self._arm_event(gone)
             try:
                 self._resync()
             except Exception:                             # noqa: BLE001
@@ -985,7 +1087,18 @@ class BufferPickPlugin:
         }
         what = (f"{self.windows} window(s)" if self.settings.window
                 else f"{self.picks} pick(s)")
-        if self.settings.pulses and decoder is not None:
+        if self.settings.arm and isinstance(decoder, core.ArmDecoder):
+            out["arm_codes"] = {
+                "pulses": self.pulses, "ignored": decoder.ignored,
+                "arms_dropped": decoder.expired,
+                "captures": decoder.captures,
+                "recordings": decoder.recordings,
+                **{c: n for c, n in decoder.counts.items()}}
+            what = (f"{decoder.captures} capture(s), {decoder.recordings} "
+                    f"recording(s); {decoder.ignored} pulse(s) ignored"
+                    + (f" ({decoder.expired} arm(s) dropped, no pulse "
+                       f"came)" if decoder.expired else ""))
+        elif self.settings.pulses and decoder is not None:
             out["pulses"] = {"seen": self.pulses,
                              "ignored": decoder.ignored,
                              **{c: n for c, n in decoder.counts.items()}}

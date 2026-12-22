@@ -3,7 +3,7 @@
   "id": "typhon.optris",
   "short": "optris",
   "name": "Optris thermal cameras",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "kind": "camera",
   "entry": "plugin:OptrisPlugin",
@@ -13,7 +13,9 @@
     "run_hooks"
   ],
   "files": [
-    "_optris_log.csv"
+    "_optris_log.csv",
+    "_optris_video.mkv",
+    "_optris_video.mp4"
   ],
   "network": "camera-link",
   "capabilities": [

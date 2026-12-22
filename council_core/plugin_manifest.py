@@ -139,8 +139,13 @@ EVK_SETTINGS_LOG_FILE = "_evk_settings_log.csv"
 #: The Optris plugin's per-frame log (typhon_plugins/optris/plugin.py, 21
 #: December 2026): each frame's camera time, temperatures and PIF inputs.
 OPTRIS_LOG_FILE = "_optris_log.csv"
+#: Its run as video (22 December 2026): the exact 16-bit codes (FFV1,
+#: lossless) and a colour MP4 to watch.
+OPTRIS_VIDEO_FILE = "_optris_video.mkv"
+OPTRIS_WATCH_FILE = "_optris_video.mp4"
 BUILTIN_FILES = (RAW_FILE, TRIGGERS_FILE, BLADE_PHASE_FILE,
-                 EVK_SETTINGS_LOG_FILE, OPTRIS_LOG_FILE)
+                 EVK_SETTINGS_LOG_FILE, OPTRIS_LOG_FILE, OPTRIS_VIDEO_FILE,
+                 OPTRIS_WATCH_FILE)
 
 #: Every field of schema 1, and which plugins must give it.
 REQUIRED = ("schema", "id", "short", "name", "version", "api", "kind",

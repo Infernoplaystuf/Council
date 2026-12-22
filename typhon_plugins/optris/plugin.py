@@ -46,6 +46,7 @@ import csv
 import os
 import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 import typhon_plugin_api as api
@@ -82,6 +83,15 @@ INSTALL_HINT = ("the Optris SDK is not installed in Typhon's Python: run "
 FRAMES_SUFFIX = "_optris_log.csv"
 FRAMES_HEADER = ("frame", "camera_time_us", "sdk_sequence", "pc_time",
                  "reliable", "flag_open", "min_c", "max_c", "mean_c", "pif")
+#: Every frame of a run as video (Andy, 22 December 2026: "single frames
+#: take up way more space than a video"; keep as much data as possible):
+#: the exact 16-bit codes, lossless (FFV1 in .mkv), and an MP4 to watch.
+VIDEO_SUFFIX = "_optris_video.mkv"
+WATCH_SUFFIX = "_optris_video.mp4"
+RUN_VIDEO_BOTH = "Exact video (.mkv) + one to watch (.mp4)"
+RUN_VIDEO_EXACT = "Exact video (.mkv) only"
+RUN_VIDEO_OFF = "Off"
+RUN_VIDEOS = (RUN_VIDEO_BOTH, RUN_VIDEO_EXACT, RUN_VIDEO_OFF)
 
 #: Settings groups (each its own tab).
 THERMAL = "Thermal"
@@ -302,12 +312,42 @@ class OptrisPlugin:
                 continue
             device.start_log(handle)
             self._logs[name] = device
+            self._start_videos(name, device, run)
+
+    def _start_videos(self, name: str, device: "OptrisDevice",
+                      run: Any) -> None:
+        """The run's frames as video, as the camera's Run video setting
+        says: the files made (exclusively) through the run's file service,
+        then written by OpenCV on a thread of their own."""
+        if device.run_video == RUN_VIDEO_OFF:
+            return
+        wanted = [VIDEO_SUFFIX]
+        if device.run_video == RUN_VIDEO_BOTH:
+            wanted.append(WATCH_SUFFIX)
+        paths: Dict[str, Any] = {}
+        for suffix in wanted:
+            file_name = f"{run.run}{suffix}"
+            try:
+                handle = self.ctx.create_file(run.folders[name], file_name,
+                                              binary=True)
+                handle.close()
+            except Exception as exc:                      # noqa: BLE001
+                self._say(f"Optris: {name}'s {file_name} not written "
+                          f"({exc})")
+                continue
+            paths[suffix] = Path(str(run.folders[name])) / file_name
+        if paths:
+            device.start_videos(paths.get(VIDEO_SUFFIX),
+                                paths.get(WATCH_SUFFIX))
 
     def on_run_finished(self, run: Any) -> Optional[Dict[str, Any]]:
         logs, self._logs = self._logs, {}
         out: Dict[str, Any] = {}
         for name, device in logs.items():
             out[name] = device.stop_log()
+            video = device.stop_videos()
+            if video is not None:
+                out[name]["video"] = video
         return {"optris_frames": out} if out else None
 
     def _say(self, text: str) -> None:
@@ -358,6 +398,10 @@ class OptrisDevice(api.Device):
         self._log_changes = 0
         self._log_last_pif = ""
         self._log_lock = threading.Lock()
+        #: a run's videos (council_core.optris_camera.RunVideos) and what
+        #: a run saves as video
+        self._videos: Any = None
+        self.run_video = RUN_VIDEO_BOTH
         self._settings = OptrisSettings(self)
 
     def __repr__(self) -> str:
@@ -509,17 +553,17 @@ class OptrisDevice(api.Device):
                 pif_text = "?"
         self._log_row(self._index, stamp, sequence, reliable, flag_open,
                       low, high, mean, pif_text)
+        meta = {"aoi": self._roi.as_tuple(), "format": "Mono16",
+                "encoding": "optris_c10",
+                thermal.VIEW_KEY: (self.palette, lo_code, hi_code),
+                "min_c": round(low, 2) if low == low else None,
+                "max_c": round(high, 2) if high == high else None,
+                "reliable": reliable, "sdk_sequence": sequence}
+        videos = self._videos
+        if videos is not None:
+            videos.put(codes.copy(), dict(meta), time.perf_counter())
         return api.Frame(image=codes, index=self._index, timestamp_us=stamp,
-                         meta={"aoi": self._roi.as_tuple(),
-                               "format": "Mono16",
-                               "encoding": "optris_c10",
-                               thermal.VIEW_KEY: (self.palette, lo_code,
-                                                  hi_code),
-                               "min_c": round(low, 2) if low == low else None,
-                               "max_c": round(high, 2)
-                               if high == high else None,
-                               "reliable": reliable,
-                               "sdk_sequence": sequence})
+                         meta=meta)
 
     def close(self) -> None:
         if self.closed:
@@ -577,6 +621,14 @@ class OptrisDevice(api.Device):
                     self._log.flush()
                 except Exception:                         # noqa: BLE001
                     pass
+
+    def start_videos(self, exact: Any, watch: Any) -> None:
+        """The run's frames from now on into videos (paths, or None)."""
+        self._videos = thermal.RunVideos(exact, watch)
+
+    def stop_videos(self) -> Optional[Dict[str, Any]]:
+        videos, self._videos = self._videos, None
+        return videos.stop() if videos is not None else None
 
     def stop_log(self) -> Dict[str, Any]:
         with self._log_lock:
@@ -657,6 +709,18 @@ class OptrisSettings(api.Provider):
                         help="How well the surface emits (1.0 a black "
                              "body; bare metal far less). Every "
                              "temperature is corrected with it."),
+            api.Setting(key="RunVideo", label="Save a run as", group=THERMAL,
+                        kind="choice", value=d.run_video,
+                        choices=RUN_VIDEOS,
+                        help="Every frame of a run as one video file "
+                             "instead of a file per frame: the exact "
+                             "temperatures (lossless 16-bit .mkv, °C = "
+                             "code / 10 - 100; python -m "
+                             "council_core.optris_camera frames <file> "
+                             "turns it back into frames) and, if chosen, "
+                             "a small colour .mp4 to watch. Set the camera "
+                             "to Triggered: snapshot from Software so "
+                             "Typhon saves no frame files beside it."),
             api.Setting(key="FrameRate", label="Frame rate", group=THERMAL,
                         kind="float", value=self.read("FrameRate"),
                         unit="Hz", read_only=True,
@@ -705,6 +769,8 @@ class OptrisSettings(api.Provider):
                 return 1.0
         if key == "FrameRate":
             return d.frame_rate()
+        if key == "RunVideo":
+            return d.run_video
         if key == "Palette":
             return d.palette
         if key == "ColourScale":
@@ -743,6 +809,13 @@ class OptrisSettings(api.Provider):
                                    f"{wanted!r}")
         if key == "Emissivity":
             d._cam.emissivity = float(value)
+            return
+        if key == "RunVideo":
+            if str(value) not in RUN_VIDEOS:
+                raise api.SettingError(f"no choice {value!r}")
+            if d._videos is not None:
+                raise api.SettingError("not during a run")
+            d.run_video = str(value)
             return
         if key == "Palette":
             if str(value) not in thermal.PALETTES:

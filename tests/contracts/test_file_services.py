@@ -350,7 +350,9 @@ def test_every_built_in_plugins_run_files_are_run_markers_and_its_own(
                      "_capture_triggers.csv": "typhon.trigger",
                      "_blade_phase.csv": "typhon.plc",
                      "_evk_settings_log.csv": "typhon.prophesee",
-                     "_optris_log.csv": "typhon.optris"}
+                     "_optris_log.csv": "typhon.optris",
+                     "_optris_video.mkv": "typhon.optris",
+                     "_optris_video.mp4": "typhon.optris"}
 
 
 def test_the_triggers_csv_is_made_through_the_streamed_service(tmp_path,

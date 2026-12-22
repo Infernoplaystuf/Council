@@ -440,6 +440,82 @@ def test_a_snapshot_run_saves_16_bit_temperatures_and_its_log(fake):
     assert list(rows[0]) == list(op.FRAMES_HEADER)
     assert rows[0]["pif"] == "PIF DI1 low, PIF DI2 low"
     assert run.end["plugins"][PID]["optris_frames"]
+    # every frame of the run as one exact video and one to watch
+    exact = run.file(op.VIDEO_SUFFIX)
+    assert run.file(op.WATCH_SUFFIX).stat().st_size > 0
+    frames = list(thermal.read_codes(exact))
+    assert frames and frames[0].dtype == np.uint16
+    video = run.end["plugins"][PID]["optris_frames"]
+    (made,) = video.values()
+    assert made["video"]["exact"]["frames"] == len(frames)
+    assert made["video"]["exact"]["error"] == ""
+    assert 19.5 <= float(np.nanmin(thermal.decode(frames[0]))) <= 40.5
+
+
+@needs_sdk
+def test_run_video_off_saves_no_video(fake):
+    from council_core import triggered
+
+    fake.connect("frame", label="Optris simulated")
+    fake.set("RunVideo", op.RUN_VIDEO_OFF)
+    fake.set("capture.mode", triggered.MODE_SNAPSHOT)
+    run = fake.capture(frames=1, during=lambda: fake.capture_now())
+    assert run.problems() == []
+    assert not list(run.folder.rglob("*" + op.VIDEO_SUFFIX))
+    assert not list(run.folder.rglob("*" + op.WATCH_SUFFIX))
+
+
+def test_the_exact_video_gives_back_every_code(tmp_path):
+    rng = np.random.default_rng(3)
+    frames = [rng.integers(0, 65536, (48, 64), dtype=np.uint16)
+              for _ in range(14)]
+    frames[0][:] = 0                        # no reading
+    frames[1][0, 0] = 65535
+    video = thermal.LosslessVideo(tmp_path / "a.mkv")
+    for k, codes in enumerate(frames):
+        video.add(codes, {}, k / 25)
+    assert video.close() == 14 and video.error == ""
+    back = list(thermal.read_codes(tmp_path / "a.mkv"))
+    assert len(back) == 14
+    assert all(np.array_equal(a, b) for a, b in zip(frames, back))
+    assert abs(video.fps - 25) < 0.5
+    out = tmp_path / "frames"
+    assert thermal.video_frames(tmp_path / "a.mkv", out) == 14
+    from PIL import Image
+
+    with Image.open(out / "frame_000002.png") as picture:
+        assert np.array_equal(np.asarray(picture).astype(np.uint16),
+                              frames[1])
+    with pytest.raises(FileExistsError):
+        thermal.video_frames(tmp_path / "a.mkv", out)   # never over a file
+
+
+def test_the_exact_video_is_smaller_than_pngs_of_a_noisy_scene(tmp_path):
+    import cv2
+
+    rng = np.random.default_rng(5)
+    y, x = np.mgrid[0:120, 0:160]
+    base = 1200 + 3 * x + 2 * y
+    video = thermal.LosslessVideo(tmp_path / "b.mkv")
+    png = 0
+    for k in range(12):
+        codes = (base + rng.normal(0, 3, base.shape)).astype(np.uint16)
+        video.add(codes, {}, k / 30)
+        png += len(cv2.imencode(".png", codes)[1])
+    video.close()
+    assert (tmp_path / "b.mkv").stat().st_size < png
+
+
+def test_run_videos_write_on_their_own_thread(tmp_path):
+    videos = thermal.RunVideos(tmp_path / "r.mkv", tmp_path / "r.mp4")
+    meta = {thermal.VIEW_KEY: ("Iron", 1000, 1600)}
+    for k in range(12):
+        videos.put(np.full((30, 40), 1200 + k, np.uint16), meta, k / 30)
+    out = videos.stop()
+    assert out["exact"]["frames"] == 12 and out["watch"]["frames"] == 12
+    assert out["frames_left_out_busy"] == 0
+    back = list(thermal.read_codes(tmp_path / "r.mkv"))
+    assert [int(f[0, 0]) for f in back] == [1200 + k for k in range(12)]
 
 
 @needs_sdk

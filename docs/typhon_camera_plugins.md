@@ -236,7 +236,15 @@ The Optris frames are temperatures, saved as 16-bit codes (`°C = code /
 The live view draws them in colour through a display-only view stage
 (`builtin.add_view_stage`), keyed on the frame's own `meta`. The plugin
 also writes a per-frame run file, `<run>_optris_log.csv` (camera time,
-min/max/mean °C, PIF levels), through its run hooks. Being built in, it
+min/max/mean °C, PIF levels), through its run hooks, and (22 December
+2026) every frame of the run as video: `<run>_optris_video.mkv`, lossless
+16-bit (FFV1), and `<run>_optris_video.mp4` to watch. Each file is made
+with `ctx.create_file(folder, name, binary=True)` (so it is declared in
+`plugin.json` "files" and never written over), closed, and then written by
+OpenCV on a thread of its own, fed from the camera's `read()` without
+waiting (a frame is left out and counted if it falls behind). A camera
+plugin of yours can keep a run's frames as one video the same way. Being
+built in, it
 reaches numpy and Optris's SDK through `builtin.optris()`
 (`council_core/optris_camera.py`), because a built-in plugin's folder
 imports only `typhon_plugin_api` and the standard library. A plugin from
@@ -611,7 +619,13 @@ The same folder, manifest, review and approval apply to:
   thread of its own, rather than counting edges, so it knows a rising
   edge from a falling one. A frame waits in the buffer for a set lag
   before picks and windows see it, so a code known only when its pulse
-  ends can still act from when the pulse started.
+  ends can still act from when the pulse started. Its arm codes (21
+  December 2026) act on the pulse AFTER a code, at that pulse's edges,
+  on chosen cameras (`pick(..., cameras=)`, `open_window(..., cameras=)`),
+  and a window whose frames carry the Optris thermal view is also saved as
+  a video and a summed colour picture through `builtin.optris()`
+  (`ThermalVideo`, `summed_picture`), its frames as one lossless video
+  (`LosslessVideo`, `frames.mkv`) instead of a PNG each.
   The built-in Layer defects (`typhon_plugins/layer_defects/`, guide
   `docs/typhon_layer_defects.md`) is a panel, datasets and run-hooks
   feature whose numpy, scipy and scikit-learn code is in
