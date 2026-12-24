@@ -592,7 +592,9 @@ def look(picture, settings, report=print):
     ("import numpy as np", '["numpy"]', True),
     ("import numpy as np", "[]", False),
     ("import serial", '["pyserial"]', True),
-    ("import serial", '["serial"]', True),
+    # "serial" is the import name; pip's "serial" is another package
+    # (PR 109: an import name in NEEDS breaks the contract).
+    ("import serial", '["serial"]', False),
     ("from PIL import Image", '["Pillow"]', True),
     ("import cv2", '["opencv-python-headless"]', True),
     ("import os, json, time", "[]", True),
@@ -603,8 +605,10 @@ def test_every_package_imported_is_in_needs(imports, needs, ok):
     text = _PLAIN.replace("SETTINGS", f"{imports}\nNEEDS = {needs}\nSETTINGS")
     c = ts.read_trigger_contract(text)
     assert c.ok is ok, c.problems
-    if not ok:
+    if not ok and "numpy" in imports:
         assert "NEEDS does not list 'numpy'" in c.problems[0]
+    elif not ok:
+        assert "write its pip name 'pyserial'" in c.problems[0]
 
 
 def test_a_camera_import_is_never_said_to_belong_in_needs():

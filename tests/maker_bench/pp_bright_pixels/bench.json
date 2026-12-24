@@ -1,0 +1,3 @@
+{"kind": "postprocess",
+ "replace": {"C:\\Users\\lab\\typhon_runs\\run_0007_bright": "{output}",
+             "C:\\Users\\lab\\typhon_runs\\run_0007": "{recording}"}}
